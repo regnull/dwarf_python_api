@@ -1,0 +1,665 @@
+{
+ "source": "CDS Sesame (SIMBAD/NED/VizieR), J2000, fetched 2026-12-05",
+ "objects": {
+  "M1": {
+   "ra_deg": 83.6324,
+   "dec_deg": 22.0174,
+   "type": "",
+   "name": "Crab Nebula"
+  },
+  "M2": {
+   "ra_deg": 323.36258,
+   "dec_deg": -0.82325,
+   "type": "",
+   "name": ""
+  },
+  "M3": {
+   "ra_deg": 205.54842,
+   "dec_deg": 28.37728,
+   "type": "",
+   "name": ""
+  },
+  "M4": {
+   "ra_deg": 245.89675,
+   "dec_deg": -26.52575,
+   "type": "",
+   "name": ""
+  },
+  "M5": {
+   "ra_deg": 229.63842,
+   "dec_deg": 2.08103,
+   "type": "",
+   "name": ""
+  },
+  "M6": {
+   "ra_deg": 265.06917,
+   "dec_deg": -32.24194,
+   "type": "",
+   "name": ""
+  },
+  "M7": {
+   "ra_deg": 268.44708,
+   "dec_deg": -34.84111,
+   "type": "",
+   "name": ""
+  },
+  "M8": {
+   "ra_deg": 270.90417,
+   "dec_deg": -24.38667,
+   "type": "",
+   "name": "Lagoon Nebula"
+  },
+  "M9": {
+   "ra_deg": 259.79908,
+   "dec_deg": -18.51625,
+   "type": "",
+   "name": ""
+  },
+  "M10": {
+   "ra_deg": 254.28771,
+   "dec_deg": -4.10031,
+   "type": "",
+   "name": ""
+  },
+  "M11": {
+   "ra_deg": 282.76583,
+   "dec_deg": -6.27194,
+   "type": "",
+   "name": ""
+  },
+  "M12": {
+   "ra_deg": 251.80908,
+   "dec_deg": -1.94853,
+   "type": "",
+   "name": ""
+  },
+  "M13": {
+   "ra_deg": 250.42347,
+   "dec_deg": 36.46132,
+   "type": "",
+   "name": "Hercules Cluster"
+  },
+  "M14": {
+   "ra_deg": 264.40062,
+   "dec_deg": -3.24592,
+   "type": "",
+   "name": ""
+  },
+  "M15": {
+   "ra_deg": 322.49304,
+   "dec_deg": 12.167,
+   "type": "",
+   "name": ""
+  },
+  "M16": {
+   "ra_deg": 274.688,
+   "dec_deg": -13.792,
+   "type": "",
+   "name": "Eagle Nebula"
+  },
+  "M17": {
+   "ra_deg": 275.19583,
+   "dec_deg": -16.17167,
+   "type": "",
+   "name": "Omega Nebula"
+  },
+  "M18": {
+   "ra_deg": 274.9875,
+   "dec_deg": -17.08833,
+   "type": "",
+   "name": ""
+  },
+  "M19": {
+   "ra_deg": 255.65704,
+   "dec_deg": -26.26794,
+   "type": "",
+   "name": ""
+  },
+  "M20": {
+   "ra_deg": 270.675,
+   "dec_deg": -22.97167,
+   "type": "",
+   "name": "Trifid Nebula"
+  },
+  "M21": {
+   "ra_deg": 271.03583,
+   "dec_deg": -22.505,
+   "type": "",
+   "name": ""
+  },
+  "M22": {
+   "ra_deg": 279.09975,
+   "dec_deg": -23.90475,
+   "type": "",
+   "name": ""
+  },
+  "M23": {
+   "ra_deg": 269.23708,
+   "dec_deg": -18.98694,
+   "type": "",
+   "name": ""
+  },
+  "M24": {
+   "ra_deg": 274.2,
+   "dec_deg": -18.55,
+   "type": "",
+   "name": ""
+  },
+  "M25": {
+   "ra_deg": 277.93708,
+   "dec_deg": -19.11389,
+   "type": "",
+   "name": ""
+  },
+  "M26": {
+   "ra_deg": 281.31708,
+   "dec_deg": -9.38611,
+   "type": "",
+   "name": ""
+  },
+  "M27": {
+   "ra_deg": 299.90151,
+   "dec_deg": 22.7212,
+   "type": "",
+   "name": "Dumbbell Nebula"
+  },
+  "M28": {
+   "ra_deg": 276.13704,
+   "dec_deg": -24.86983,
+   "type": "",
+   "name": ""
+  },
+  "M29": {
+   "ra_deg": 305.94167,
+   "dec_deg": 38.48667,
+   "type": "",
+   "name": ""
+  },
+  "M30": {
+   "ra_deg": 325.09217,
+   "dec_deg": -23.17986,
+   "type": "",
+   "name": ""
+  },
+  "M31": {
+   "ra_deg": 10.68471,
+   "dec_deg": 41.26875,
+   "type": "SA(s)b",
+   "name": "Andromeda Galaxy"
+  },
+  "M32": {
+   "ra_deg": 10.67427,
+   "dec_deg": 40.86517,
+   "type": "cE2",
+   "name": ""
+  },
+  "M33": {
+   "ra_deg": 23.46207,
+   "dec_deg": 30.66018,
+   "type": "SA(s)cd",
+   "name": "Triangulum Galaxy"
+  },
+  "M34": {
+   "ra_deg": 40.53083,
+   "dec_deg": 42.72194,
+   "type": "",
+   "name": ""
+  },
+  "M35": {
+   "ra_deg": 92.27208,
+   "dec_deg": 24.33611,
+   "type": "",
+   "name": ""
+  },
+  "M36": {
+   "ra_deg": 84.08417,
+   "dec_deg": 34.135,
+   "type": "",
+   "name": ""
+  },
+  "M37": {
+   "ra_deg": 88.07417,
+   "dec_deg": 32.545,
+   "type": "",
+   "name": ""
+  },
+  "M38": {
+   "ra_deg": 82.16708,
+   "dec_deg": 35.82389,
+   "type": "",
+   "name": ""
+  },
+  "M39": {
+   "ra_deg": 322.88917,
+   "dec_deg": 48.24694,
+   "type": "",
+   "name": ""
+  },
+  "M40": {
+   "ra_deg": 185.55,
+   "dec_deg": 58.08333,
+   "type": "",
+   "name": ""
+  },
+  "M41": {
+   "ra_deg": 101.49917,
+   "dec_deg": -20.71611,
+   "type": "",
+   "name": ""
+  },
+  "M42": {
+   "ra_deg": 83.8201,
+   "dec_deg": -5.3876,
+   "type": "",
+   "name": "Orion Nebula"
+  },
+  "M43": {
+   "ra_deg": 83.87917,
+   "dec_deg": -5.27,
+   "type": "",
+   "name": ""
+  },
+  "M44": {
+   "ra_deg": 130.05417,
+   "dec_deg": 19.62111,
+   "type": "",
+   "name": "Beehive Cluster"
+  },
+  "M45": {
+   "ra_deg": 56.60083,
+   "dec_deg": 24.11389,
+   "type": "",
+   "name": "Pleiades"
+  },
+  "M46": {
+   "ra_deg": 115.445,
+   "dec_deg": -14.84389,
+   "type": "",
+   "name": ""
+  },
+  "M47": {
+   "ra_deg": 114.14708,
+   "dec_deg": -14.48889,
+   "type": "",
+   "name": ""
+  },
+  "M48": {
+   "ra_deg": 123.41208,
+   "dec_deg": -5.72611,
+   "type": "",
+   "name": ""
+  },
+  "M49": {
+   "ra_deg": 187.4449,
+   "dec_deg": 8.0004,
+   "type": "E-E/S0",
+   "name": ""
+  },
+  "M50": {
+   "ra_deg": 105.68417,
+   "dec_deg": -8.365,
+   "type": "",
+   "name": ""
+  },
+  "M51": {
+   "ra_deg": 202.46957,
+   "dec_deg": 47.19526,
+   "type": "SA",
+   "name": "Whirlpool Galaxy"
+  },
+  "M52": {
+   "ra_deg": 351.195,
+   "dec_deg": 61.59,
+   "type": "",
+   "name": ""
+  },
+  "M53": {
+   "ra_deg": 198.23021,
+   "dec_deg": 18.16817,
+   "type": "",
+   "name": ""
+  },
+  "M54": {
+   "ra_deg": 283.76387,
+   "dec_deg": -30.47986,
+   "type": "",
+   "name": ""
+  },
+  "M55": {
+   "ra_deg": 294.99879,
+   "dec_deg": -30.96475,
+   "type": "",
+   "name": ""
+  },
+  "M56": {
+   "ra_deg": 289.14821,
+   "dec_deg": 30.18347,
+   "type": "",
+   "name": ""
+  },
+  "M57": {
+   "ra_deg": 283.39624,
+   "dec_deg": 33.02913,
+   "type": "",
+   "name": "Ring Nebula"
+  },
+  "M58": {
+   "ra_deg": 189.43166,
+   "dec_deg": 11.81809,
+   "type": "SA_B",
+   "name": ""
+  },
+  "M59": {
+   "ra_deg": 190.50941,
+   "dec_deg": 11.64692,
+   "type": "E-E/S0",
+   "name": ""
+  },
+  "M60": {
+   "ra_deg": 190.91655,
+   "dec_deg": 11.55269,
+   "type": "S0",
+   "name": ""
+  },
+  "M61": {
+   "ra_deg": 185.47887,
+   "dec_deg": 4.47378,
+   "type": "Sc(dSc)",
+   "name": ""
+  },
+  "M62": {
+   "ra_deg": 255.3025,
+   "dec_deg": -30.11236,
+   "type": "",
+   "name": ""
+  },
+  "M63": {
+   "ra_deg": 198.95531,
+   "dec_deg": 42.02937,
+   "type": "SA",
+   "name": "Sunflower Galaxy"
+  },
+  "M64": {
+   "ra_deg": 194.18207,
+   "dec_deg": 21.68266,
+   "type": "SABa",
+   "name": "Black Eye Galaxy"
+  },
+  "M65": {
+   "ra_deg": 169.73295,
+   "dec_deg": 13.09231,
+   "type": "SA_B_x",
+   "name": ""
+  },
+  "M66": {
+   "ra_deg": 170.0626,
+   "dec_deg": 12.9915,
+   "type": "SA_B",
+   "name": ""
+  },
+  "M67": {
+   "ra_deg": 132.84583,
+   "dec_deg": 11.81389,
+   "type": "",
+   "name": ""
+  },
+  "M68": {
+   "ra_deg": 189.86658,
+   "dec_deg": -26.74406,
+   "type": "",
+   "name": ""
+  },
+  "M69": {
+   "ra_deg": 277.84625,
+   "dec_deg": -32.34808,
+   "type": "",
+   "name": ""
+  },
+  "M70": {
+   "ra_deg": 280.80317,
+   "dec_deg": -32.29211,
+   "type": "",
+   "name": ""
+  },
+  "M71": {
+   "ra_deg": 298.44371,
+   "dec_deg": 18.77919,
+   "type": "",
+   "name": ""
+  },
+  "M72": {
+   "ra_deg": 313.36542,
+   "dec_deg": -12.53731,
+   "type": "",
+   "name": ""
+  },
+  "M73": {
+   "ra_deg": 314.75,
+   "dec_deg": -12.63333,
+   "type": "",
+   "name": ""
+  },
+  "M74": {
+   "ra_deg": 24.17394,
+   "dec_deg": 15.78364,
+   "type": "Sc",
+   "name": ""
+  },
+  "M75": {
+   "ra_deg": 301.52017,
+   "dec_deg": -21.92226,
+   "type": "",
+   "name": ""
+  },
+  "M76": {
+   "ra_deg": 25.5819,
+   "dec_deg": 51.57543,
+   "type": "",
+   "name": ""
+  },
+  "M77": {
+   "ra_deg": 40.66962,
+   "dec_deg": -0.01329,
+   "type": "SAb",
+   "name": ""
+  },
+  "M78": {
+   "ra_deg": 86.69083,
+   "dec_deg": 0.07917,
+   "type": "",
+   "name": ""
+  },
+  "M79": {
+   "ra_deg": 81.04412,
+   "dec_deg": -24.52425,
+   "type": "",
+   "name": ""
+  },
+  "M80": {
+   "ra_deg": 244.26004,
+   "dec_deg": -22.97608,
+   "type": "",
+   "name": ""
+  },
+  "M81": {
+   "ra_deg": 148.88822,
+   "dec_deg": 69.0653,
+   "type": "SA",
+   "name": "Bode's Galaxy"
+  },
+  "M82": {
+   "ra_deg": 148.96846,
+   "dec_deg": 69.6797,
+   "type": "S",
+   "name": "Cigar Galaxy"
+  },
+  "M83": {
+   "ra_deg": 204.25383,
+   "dec_deg": -29.86576,
+   "type": "SAB(s)c",
+   "name": ""
+  },
+  "M84": {
+   "ra_deg": 186.2656,
+   "dec_deg": 12.88698,
+   "type": "E-E/S0",
+   "name": ""
+  },
+  "M85": {
+   "ra_deg": 186.35022,
+   "dec_deg": 18.19108,
+   "type": "S0",
+   "name": ""
+  },
+  "M86": {
+   "ra_deg": 186.54923,
+   "dec_deg": 12.94597,
+   "type": "E-E/S0",
+   "name": ""
+  },
+  "M87": {
+   "ra_deg": 187.70593,
+   "dec_deg": 12.39112,
+   "type": "E-E/S0",
+   "name": ""
+  },
+  "M88": {
+   "ra_deg": 187.99647,
+   "dec_deg": 14.42032,
+   "type": "SA",
+   "name": ""
+  },
+  "M89": {
+   "ra_deg": 188.91586,
+   "dec_deg": 12.55634,
+   "type": "S0",
+   "name": ""
+  },
+  "M90": {
+   "ra_deg": 189.2075,
+   "dec_deg": 13.16292,
+   "type": "S_AB",
+   "name": ""
+  },
+  "M91": {
+   "ra_deg": 188.86019,
+   "dec_deg": 14.49632,
+   "type": "SB_a",
+   "name": ""
+  },
+  "M92": {
+   "ra_deg": 259.28079,
+   "dec_deg": 43.13594,
+   "type": "",
+   "name": ""
+  },
+  "M93": {
+   "ra_deg": 116.14083,
+   "dec_deg": -23.85306,
+   "type": "",
+   "name": ""
+  },
+  "M94": {
+   "ra_deg": 192.72114,
+   "dec_deg": 41.12025,
+   "type": "S_AB",
+   "name": ""
+  },
+  "M95": {
+   "ra_deg": 160.99055,
+   "dec_deg": 11.70369,
+   "type": "SBb",
+   "name": ""
+  },
+  "M96": {
+   "ra_deg": 161.6906,
+   "dec_deg": 11.81994,
+   "type": "SBa",
+   "name": ""
+  },
+  "M97": {
+   "ra_deg": 168.6988,
+   "dec_deg": 55.01902,
+   "type": "",
+   "name": "Owl Nebula"
+  },
+  "M98": {
+   "ra_deg": 183.45121,
+   "dec_deg": 14.90054,
+   "type": "SAB",
+   "name": ""
+  },
+  "M99": {
+   "ra_deg": 184.70677,
+   "dec_deg": 14.41649,
+   "type": "SA",
+   "name": ""
+  },
+  "M100": {
+   "ra_deg": 185.72887,
+   "dec_deg": 15.8223,
+   "type": "SAB",
+   "name": ""
+  },
+  "M101": {
+   "ra_deg": 210.80243,
+   "dec_deg": 54.34875,
+   "type": "S_AB",
+   "name": "Pinwheel Galaxy"
+  },
+  "M102": {
+   "ra_deg": 226.62317,
+   "dec_deg": 55.76331,
+   "type": "S",
+   "name": ""
+  },
+  "M103": {
+   "ra_deg": 23.33917,
+   "dec_deg": 60.65889,
+   "type": "",
+   "name": ""
+  },
+  "M104": {
+   "ra_deg": 189.99763,
+   "dec_deg": -11.62305,
+   "type": "1",
+   "name": "Sombrero Galaxy"
+  },
+  "M105": {
+   "ra_deg": 161.95667,
+   "dec_deg": 12.58163,
+   "type": "E1",
+   "name": ""
+  },
+  "M106": {
+   "ra_deg": 184.74008,
+   "dec_deg": 47.30372,
+   "type": "SAB",
+   "name": ""
+  },
+  "M107": {
+   "ra_deg": 248.13275,
+   "dec_deg": -13.05378,
+   "type": "",
+   "name": ""
+  },
+  "M108": {
+   "ra_deg": 167.87903,
+   "dec_deg": 55.67412,
+   "type": "SA",
+   "name": ""
+  },
+  "M109": {
+   "ra_deg": 179.39985,
+   "dec_deg": 53.37472,
+   "type": "SB",
+   "name": ""
+  },
+  "M110": {
+   "ra_deg": 10.09191,
+   "dec_deg": 41.68542,
+   "type": "E5pec",
+   "name": ""
+  }
+ }
+}

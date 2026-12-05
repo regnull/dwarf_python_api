@@ -1,6 +1,6 @@
 ---
 name: dwarf
-description: Control a DWARF smart telescope (Dwarf II, Dwarf 3, Dwarf Mini) from the command line through stevejcl/dwarf_python_api - check it's reachable, read device info and camera parameters, set exposure/gain/filter, take photos, calibrate, GOTO a sky object or planet, autofocus, start/stop astro stacking, nudge the mount, list the album, join it to home Wi-Fi over Bluetooth, reboot. Use this whenever the user wants to talk to, test, poke, or script their telescope directly ("take a photo with the dwarf", "goto M31", "is the telescope reachable", "what's the gain set to", "try command 10037 on the hardware"), even if they don't say "CLI".
+description: Control a DWARF smart telescope (Dwarf II, Dwarf 3, Dwarf Mini) from the command line through stevejcl/dwarf_python_api - check it's reachable, read device info and camera parameters, set exposure/gain/filter, take photos, look up sky objects by name and when they're visible, calibrate, GOTO and track a target, astro autofocus, run and follow a stacking session end to end (`observe`), download stacked images, nudge the mount, home/park, join it to home Wi-Fi over Bluetooth, reboot. Use this whenever the user wants to observe, image, or plan a night with their telescope, or to talk to, test, poke, or script it directly ("image the Orion Nebula tonight", "what's up right now", "goto M31", "how's the stack going", "download last night's picture", "is the telescope reachable", "try command 10037 on the hardware"), even if they don't say "CLI".
 ---
 
 # DWARF telescope CLI
@@ -55,12 +55,14 @@ Models: `dwarf2`, `dwarf3`, `mini`. The model picks the exposure table and the
 3. `connect` once per power-on: it syncs time, timezone and location. Then
    give the firmware a few seconds before reading `params`.
 
-The telescope is physical hardware outdoors. Motion (`goto`, `goto-solar`,
-`move`, `home`, `park`, `calibrate`, `polar-align`), `reboot`, `poweroff` and `wifi` act on
-the real device, so do them when the user asked for that action, not as a
-side-effect of exploring. Read-only commands (`ping`, `info`, `state`,
-`position`, `params`, `album`, `find`, `functions`, `show`) are always fine. Don't point at the
-Sun unless the user explicitly asks and has a solar filter on.
+The telescope is physical hardware outdoors. Motion (`observe`, `goto`, `goto-solar`,
+`move`, `home`, `park`, `end --park`, `calibrate`, `polar-align`, `autofocus`), `reboot`,
+`poweroff` and `wifi` act on the real device, so do them when the user asked for that
+action, not as a side-effect of exploring. Read-only commands (`ping`, `info`, `status`,
+`position`, `params`, `lookup`, `sessions`, `album`, `download`, `watch`, `find`,
+`functions`, `show`) are always fine. Don't point at the Sun unless the user explicitly
+asks and has a solar filter on (`goto sun` refuses without `--solar-filter`;
+`observe` never does it).
 
 ## Commands
 
@@ -69,7 +71,8 @@ Sun unless the user explicitly asks and has a solar filter on.
 | `ping` | Which ports answer (9900 control, 8082 HTTP, 8092 MJPEG, 80 files) |
 | `info` | Identity over HTTP: name, serial, firmware, IPs, SD card. Passwords are redacted |
 | `connect` | Host lock + time, timezone, location |
-| `state` | Device state info (results land in the stderr log) |
+| `status [--full]` | Decoded device state: battery, storage, temperatures, shooting mode, focus positions, whether we hold control |
+| `lookup NAME` | Resolve a target (Messier number or common name offline; NGC/IC/stars/anything else via CDS Sesame, cached) and say where it is now and its best dark-sky time tonight. Planets/Moon/Sun resolve to the firmware's solar-system GOTO (no altitude check) |
 | `position` | Motor angles from the encoders (yaw, pitch). Read-only. Code -14520 = unhomed (after power-on or a joystick stop); `home`, `park`, calibrate or a GOTO re-home. The Mini never reports rotation (no home sensor), so it counts as homed when pitch is |
 | `params [--mode 1\|2]` | Live camera parameters and current values (1 photo, 2 astro) |
 | `mode photo\|astro` | Enter a shooting mode; needed before that mode's settings and captures |
@@ -77,39 +80,72 @@ Sun unless the user explicitly asks and has a solar filter on.
 | `gain VALUE [--camera wide] [--astro]` | Displayed gain value, e.g. `60` |
 | `filter vis\|astro\|duo [--astro]` | IR filter. In astro mode only `astro`/`duo` apply |
 | `photo [--wide]` | Take one photo |
-| `home` | Reset pitch against its end stop (and rotation on D2/D3), then go to the home pose calibration starts from. Run before `calibrate`, especially after power-on or a joystick move. The Mini's rotation has no home sensor and stays put |
+| `home` | Reset pitch against its end stop (and rotation on D2/D3), then go to the home pose calibration starts from. The Mini's rotation has no home sensor and stays put |
 | `park` | Reset pitch, then fold the barrel: lens straight down. Rotation stays put |
-| `calibrate` / `stop-calibrate` | Plate-solve calibration. Needed before `goto` |
-| `goto --ra 00:42:44 --dec +41:16:09 --name M31 [--goto-only]` | RA hours, Dec degrees (decimal or sexagesimal) |
-| `goto-solar mercury…neptune\|moon\|sun` | Needs a saved location. Moon/Sun fail with -11531 if not visible |
+| `autofocus [--astro \| --infinity] [--timeout 180]` | No flag: photo AF. `--astro`: slow AF on stars; `--infinity`: fast AF (needs one slow AF since power-on, else -15101). Astro modes wait for the result |
+| `calibrate [--timeout 300] [--no-wait]` | Plate-solve calibration from `home`; waits for success/failure and reports how many plate solves it took. Needs clear sky with stars |
+| `goto TARGET` or `goto --ra … --dec … [--name N]` | Resolves the name, refuses targets under 10° unless `--force`, sends the GOTO and waits until tracking starts (or fails, with the reason). `--goto-only` slews without tracking. -11511/-11505 → calibrate first |
+| `goto-solar TARGET` | Same as `goto mercury…neptune\|moon\|sun` |
 | `stop-goto` | Stop slewing/tracking |
-| `autofocus [--astro] [--infinity]` / `stop-autofocus` | Photo AF, astro AF, or fast infinity AF (needs one slow AF first) |
-| `stack count N` / `stack start [--ir 1\|2]` / `stack stop` | Astro stacking; start needs a GOTO first (-11513 otherwise) |
+| `stack count N` / `stack start [--ir 1\|2] [--minutes M]` / `stack stop` | Astro stacking on the current GOTO target (-11513 if there's none). With `--minutes` it follows progress (frames taken/stacked) that long; it keeps stacking on the telescope either way |
+| `watch [--seconds 30] [--until stack-done\|tracking\|calibrated]` | Listen to the telescope's progress notifications and summarize: stack counts, GOTO/tracking/calibration state, temperatures. Use it to check on a running session |
+| `observe TARGET [options]` | A whole session in one command (see below) |
+| `end [--park]` | Stop stacking and tracking; `--park` then folds the scope |
 | `move --angle 90 --speed 0.5 --seconds 1` | Joystick nudge: re-sends the stick every 0.1 s on one connection, then stops. Max 10 s. Angle 90 = up, 270 = down, 0/180 = sideways. Full speed for 3 s is roughly 45°. The stop unhomes the mount, so `home` + `calibrate` before the next `goto` |
 | `light rgb\|indicator on\|off` | LEDs |
-| `album [--media-type 6] [--limit 20]` | SD card listing: 1 = photos (newest first), 4 = astro sessions with annotations. Download a file with `curl http://<ip>/<downloadInfos[].path>` |
+| `sessions [--limit 10]` | Astro sessions on the SD card, newest first: target, frames stacked, total exposure, filter, file paths |
+| `download --latest-stack [--all]` / `--latest-photo` / `PATH…` `[--to DIR]` | Copy files off the telescope (default `~/Pictures/DWARF`). `--latest-stack` takes the newest session's `stacked.jpg`; `--all` adds the 16-bit FITS/PNG for processing |
+| `album [--media-type 1] [--limit 20]` | Raw SD card listing: 1 photos, 4 astro sessions, 6 tele astro, 7 restacked |
 | `wifi --ssid NAME --pwd PASS [--select NAME]` | Bluetooth: join home Wi-Fi; saves the new IP. The telescope often switches without replying (hotspot and Bluetooth drop): then join the computer to that network and run `find --save` |
 | `find [--save] [--subnet 192.168.1]` | Scan the local /24 for telescopes (port 9900 + deviceInfo) |
 | `reboot --yes` / `poweroff --yes` | |
 | `functions [--grep word]` | List every library function with signature, for `call` |
 | `call FUNC [args…] [--kw name=value]` | Run any library function; args parsed as JSON |
 
-A typical deep-sky run:
+## An observing night
+
+```bash
+dwarf lookup "Orion Nebula"          # is it up? when is it best?
+dwarf connect && dwarf status         # battery, storage, mode
+dwarf observe M42 --exposure 15 --gain 80 --count 120
+dwarf watch --seconds 60              # later: how's the stack going?
+dwarf end --park                      # done for the night
+dwarf download --latest-stack         # stacked.jpg → ~/Pictures/DWARF
+```
+
+`observe` does, in order: resolve the target and check its altitude → `connect`
+→ astro mode → calibration if needed → GOTO and wait for tracking → set
+exposure, gain, filter and frame count → wait `--settle` s (15) → start stacking.
+`--calibrate auto` (default) first tries the GOTO; if the firmware says it isn't
+calibrated it runs `home`, astro autofocus (falling back to infinity focus),
+the calibration settings Astro Dwarf uses (1 s, gain 80, Astro filter), then
+`calibrate` and the GOTO again. `--calibrate yes` always recalibrates (do it
+when the scope was moved or bumped); `no` never does. `--minutes M` keeps
+following the stack; otherwise it returns once stacking has started and the
+telescope carries on alone. Each step prints `== step: ok` to stderr and the
+JSON lists every step's result, so a failure says where it stopped.
+
+Doing it by hand, the same steps are:
 
 ```bash
 dwarf connect && dwarf mode astro && dwarf home
-dwarf autofocus --infinity
+dwarf autofocus --astro                  # or --infinity after the first one
 dwarf exposure 1 --astro && dwarf gain 80 --astro && dwarf filter astro --astro
-dwarf calibrate    # plate-solves from the home pose; needs clear sky
-dwarf goto --ra 5:35:17 --dec -5:23:28 --name M42
+dwarf calibrate                          # waits; needs stars
+dwarf goto M42                           # waits until tracking
 dwarf exposure 15 --astro && dwarf gain 80 --astro
-dwarf stack count 50 && dwarf stack start
+dwarf stack count 120 && dwarf stack start --minutes 5
 ```
 
-Calibration and stacking keep going on the telescope after the command
-returns. A one-shot process can't follow progress (the library only learns it
-from notifications on an open connection), so check results with `album`, or
-ask the user what the phone app shows.
+Choosing settings: 15 s at gain 80 with the Astro filter is a good default for
+nebulae and galaxies; use `--filter duo` for emission nebulae (M42, M8, M16,
+M17, M20, NGC 7000) under light pollution. Bright clusters (M45, M13) are fine
+with 10 s. More frames = smoother result: 120 × 15 s is 30 min. For planets
+and the Moon, `goto jupiter` then `photo` (stacking is for deep-sky targets).
+
+`lookup`'s positions are J2000, what the GOTO expects. Its altitude is good to
+about half a degree (no precession or refraction), plenty for "is it up".
+Planet positions aren't computed: the firmware answers -11531 if one isn't up.
 
 ## Reading results
 
@@ -118,8 +154,11 @@ ask the user what the phone app shows.
   code. Common ones: -11511/-11505 needs calibration, -11513 needs a GOTO
   first, -11531 Sun/Moon not found, -15101 fast AF needs a slow AF first,
   -15106 exposure too long for autofocus (use 1/60 s or shorter in daylight),
-  -14520 motor unhomed, -5 timeout (also used for "not activated"). For the full list see the `DwarfErrorCode`
-  enum in `dwarf_python_api/proto/protocol.proto`.
+  -14520 motor unhomed, -11504 calibration failed (no stars, clouds, bad focus),
+  -5 timeout (also used for "not activated"). The waiting commands (`goto`,
+  `calibrate`, `autofocus`, `stack`, `observe`) put the firmware's error name
+  next to the code, and a `hint` when there's an obvious next step. For the full
+  list see the `DwarfErrorCode` enum in `dwarf_python_api/proto/protocol.proto`.
 - Many library functions return nothing and only log; `ok` is then false even
   if the command worked, so read the stderr log before concluding it failed.
 
@@ -140,6 +179,15 @@ The reply wait is 60 s by default (`setup --timeout N`); a command that never
 gets a reply costs that long. (Tested on a Dwarf Mini: `connect` takes about
 5 s, and the 13004 host lock was acknowledged via notification 15223, though
 upstream reports no reply on some firmware.)
+
+## How the waiting commands work
+
+The library opens a new connection per command and ignores the progress
+notifications, so `goto`, `calibrate`, `autofocus --astro/--infinity`, `stack`,
+`watch`, `status` and `end` use `scripts/dwarflink.py` instead: one websocket,
+raw protocol packets, and every notification decoded and logged to stderr
+(`[  12.3s] goto: state=...`). Target lookup lives in `scripts/sky.py`, with the
+Messier catalogue bundled in `scripts/messier.json`.
 
 ## Field notes (Dwarf Mini, firmware tested Dec 2026)
 

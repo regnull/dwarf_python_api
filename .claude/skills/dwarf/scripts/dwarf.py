@@ -224,10 +224,6 @@ def cmd_connect(a) -> dict:
             "note": "Wait a few seconds before reading live parameters (firmware warm-up)."}
 
 
-def cmd_state(a) -> dict:
-    need_control_port()
-    r = call("perform_get_device_state_info")
-    return {"ok": ok_from(r) or r is not None, "result": jsonable(r)}
 
 
 def cmd_params(a) -> dict:
@@ -277,24 +273,8 @@ def cmd_photo(a) -> dict:
     return {"ok": ok_from(r), "result": jsonable(r)}
 
 
-def cmd_goto(a) -> dict:
-    need_control_port()
-    lib_ = lib()
-    ra = float(a.ra) if _is_float(a.ra) else lib_.parse_ra_to_float(a.ra)
-    dec = float(a.dec) if _is_float(a.dec) else lib_.parse_dec_to_float(a.dec)
-    r = call("perform_goto", ra, dec, a.name, goto_only=a.goto_only)
-    return {"ok": ok_from(r), "ra_hours": ra, "dec_deg": dec, "result": jsonable(r)}
 
 
-def cmd_goto_solar(a) -> dict:
-    need_control_port()
-    if SETTINGS_NOW.get("latitude") is None:
-        raise CliError("solar GOTO needs a location: run `setup --lat ... --lon ...` first")
-    target = a.target.lower()
-    if target not in SOLAR:
-        raise CliError(f"unknown target {a.target!r}; choose from {', '.join(SOLAR)}")
-    r = call("perform_goto_stellar", SOLAR[target], target.capitalize())
-    return {"ok": ok_from(r), "target": target, "result": jsonable(r)}
 
 
 def cmd_simple(fn_name: str):
@@ -305,28 +285,542 @@ def cmd_simple(fn_name: str):
     return run
 
 
-def cmd_autofocus(a) -> dict:
+
+
+
+
+# --------------------------------------------------------------------------- observing
+# Long operations (calibration, GOTO, astro autofocus, stacking) run on one
+# websocket (dwarflink.Link) so the progress notifications the library drops
+# can be followed until the operation finishes or fails.
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+DEFAULT_PICTURES = Path.home() / "Pictures" / "DWARF"
+
+
+def error_name(code: Any) -> str | None:
+    if code in (None, 0):
+        return None
+    try:
+        lib()
+        from dwarf_python_api.proto import protocol_pb2
+        return protocol_pb2.DwarfErrorCode.Name(int(code))
+    except Exception:
+        return None
+
+
+def run_link(op, timeout_note: str = ""):
+    """Open one websocket, run `op(link)` (async), return its result."""
+    import asyncio
     need_control_port()
-    if a.astro or a.infinity:
-        r = call("perform_start_autofocus", infinite=a.infinity)
+    lib()
+    from dwarflink import Link
+
+    async def go():
+        async with Link(SETTINGS_NOW["ip"]) as link:
+            return await op(link)
+    return asyncio.run(go())
+
+
+def _pb(name: str):
+    lib()
+    with contextlib.redirect_stdout(sys.stderr):
+        import importlib
+        return importlib.import_module(f"dwarf_python_api.proto.{name}")
+
+
+def _code_result(code: Any, **extra) -> dict:
+    out = {"ok": code == 0, "code": code, **extra}
+    if code is None:
+        out["error"] = "no reply from the telescope"
+    elif code != 0:
+        out["error"] = error_name(code) or f"error code {code}"
+    return out
+
+
+def _sky_state() -> dict:
+    s = SETTINGS_NOW
+    if s.get("latitude") is None or s.get("longitude") is None:
+        raise CliError("No location saved: run `setup --lat ... --lon ... --tz ...` first")
+    return {"lat": float(s["latitude"]), "lon": float(s["longitude"]), "tz": s.get("timezone") or "UTC"}
+
+
+def cmd_lookup(a) -> dict:
+    import sky
+    hit = sky.resolve(" ".join(a.name), STATE_DIR / "catalog-cache.json")
+    out = {"ok": True, **hit}
+    if "ra_hours" in hit:
+        out["ra_hours"] = round(hit["ra_hours"], 5)
+        out["dec_deg"] = round(hit["dec_deg"], 5)
+        try:
+            loc = _sky_state()
+            out["visibility"] = sky.visibility(hit["ra_hours"], hit["dec_deg"], loc["lat"], loc["lon"], loc["tz"])
+        except CliError as exc:
+            out["visibility"] = str(exc)
+    return out
+
+
+def _resolve_target(a) -> dict:
+    """From --target NAME, or --ra/--dec (+ --name)."""
+    import sky
+    if getattr(a, "target", None):
+        hit = sky.resolve(a.target, STATE_DIR / "catalog-cache.json")
+    elif a.ra and a.dec:
+        hit = {"name": a.name or "Target", "ra_hours": sky.parse_ra(a.ra), "dec_deg": sky.parse_dec(a.dec),
+               "source": "coordinates"}
     else:
+        raise CliError("give a target name, or --ra and --dec")
+    if a.name:
+        hit["name"] = a.name
+    return hit
+
+
+def _visible_or_refuse(hit: dict, force: bool, min_alt: float = 10.0) -> dict | None:
+    import sky
+    from datetime import datetime, timezone as tz
+    try:
+        loc = _sky_state()
+    except CliError:
+        return None
+    now = datetime.now(tz.utc)
+    if "ra_hours" in hit:
+        alt, az = sky.alt_az(hit["ra_hours"], hit["dec_deg"], loc["lat"], loc["lon"], now)
+    else:
+        return None
+    info = {"alt_deg": round(alt, 1), "az_deg": round(az, 1), "direction": sky.compass(az)}
+    if alt < min_alt and not force:
+        raise CliError(f"{hit['name']} is at {alt:.0f}° altitude ({sky.compass(az)}), below {min_alt:.0f}°. "
+                       "Pick another target or time (see `lookup`), or pass --force.")
+    return info
+
+
+async def _goto_on(link, hit: dict, goto_only: bool, timeout: float, force_solar: bool = False) -> dict:
+    astro = _pb("astro_pb2")
+    from dwarflink import RUNNING, FINISHED
+    start = len(link.events)
+    if "solar_index" in hit:
+        msg = astro.ReqGotoSolarSystem()
+        msg.index = hit["solar_index"]
+        loc = _sky_state()
+        msg.lon, msg.lat = loc["lon"], loc["lat"]
+        msg.target_name = hit["name"]
+        cmd = 11003
+    else:
+        msg = astro.ReqGotoDSO()
+        msg.ra, msg.dec = float(hit["ra_hours"]), float(hit["dec_deg"])
+        msg.target_name = hit["name"][:40]
+        msg.goto_only = goto_only
+        cmd = 11002
+    await link.send(cmd, MOD_ASTRO, msg)
+
+    def done():
+        r = link.reply_after(cmd)
+        if r and r["code"] not in (0, None, -11500):
+            return ("failed", r["code"])
+        if not goto_only and link.seen("tracking", "RUNNING", since=start):
+            return ("tracking", 0)
+        ran = link.seen("goto", *RUNNING, since=start)
+        if ran and link.seen("goto", *FINISHED, since=link.events.index(ran) + 1):
+            if r and r["code"] == 0:
+                return ("arrived", 0)
+            if goto_only:
+                return ("arrived", r["code"] if r else None)
+        return None
+
+    res = await link.wait(done, timeout)
+    if not res:
+        g = link.last("goto")
+        return {"ok": False, "error": f"no GOTO result within {timeout:.0f}s",
+                "last_goto_state": g and g.get("state")}
+    status, code = res
+    out = {"ok": status in ("tracking", "arrived"), "status": status, "target": hit["name"]}
+    if status == "failed":
+        out.update(code=code, error=error_name(code) or f"error code {code}")
+        if code in (-11511, -11505):
+            out["hint"] = "Needs calibration: run `home` then `calibrate` (clear sky), then GOTO again."
+    return out
+
+
+MOD_ASTRO, MOD_FOCUS, MOD_DEVICE_CONFIG = 3, 8, 14
+
+
+def cmd_goto(a) -> dict:
+    hit = _resolve_target(a)
+    if hit.get("solar_index") == 9 and not a.solar_filter:
+        raise CliError("Refusing to point at the Sun without --solar-filter (fit the solar filter first).")
+    where = _visible_or_refuse(hit, a.force)
+    res = run_link(lambda link: _goto_on(link, hit, a.goto_only, a.timeout))
+    res.update({k: v for k, v in hit.items() if k in ("ra_hours", "dec_deg", "source")})
+    if where:
+        res["position_now"] = where
+    return res
+
+
+def cmd_calibrate(a) -> dict:
+    async def op(link):
+        astro = _pb("astro_pb2")
+        from dwarflink import RUNNING, FINISHED
+        start = len(link.events)
+        await link.send(11000, MOD_ASTRO, astro.ReqStartCalibration())
+
+        def done():
+            r = link.reply_after(11000)
+            if r and r["code"] not in (0, None):
+                return ("failed", r["code"])
+            result = [e for e in link.events[start:] if e["event"] == "calibration_result"]
+            if result:
+                return ("calibrated", result[-1])
+            ran = link.seen("calibration", *RUNNING, since=start)
+            if ran:
+                end = link.seen("calibration", *FINISHED, since=link.events.index(ran) + 1)
+                if end:
+                    return ("ended", end)
+            return None
+
+        res = await link.wait(done, a.timeout)
+        if res and res[0] == "ended":      # give the final reply a moment
+            await link.wait(lambda: link.reply_after(11000), 5)
+            r = link.reply_after(11000)
+            res = ("failed", r["code"]) if r and r["code"] not in (0, None) else ("calibrated", res[1])
+        solves = [e.get("plate_solving_times") for e in link.events if e["event"] == "calibration"]
+        if not res:
+            return {"ok": False, "error": f"no calibration result within {a.timeout:.0f}s",
+                    "plate_solves_seen": max([s for s in solves if s] or [0])}
+        status, detail = res
+        out = {"ok": status == "calibrated", "status": status,
+               "plate_solves": max([s for s in solves if s] or [0])}
+        if status == "failed":
+            out.update(code=detail, error=error_name(detail) or f"error code {detail}",
+                       hint="Needs stars: clear sky, lens at infinity focus, start from `home`.")
+        elif isinstance(detail, dict) and "azi" in detail:
+            out["pointing"] = {"azimuth": detail.get("azi"), "altitude": detail.get("alt")}
+        return out
+
+    if a.no_wait:
+        r = run_link(lambda link: link.request(11000, MOD_ASTRO, _pb("astro_pb2").ReqStartCalibration(), 10))
+        return _code_result(r, note="Calibration runs on the telescope; follow it with `watch`.")
+    return run_link(op)
+
+
+def cmd_autofocus(a) -> dict:
+    if not (a.astro or a.infinity):
+        need_control_port()
         r = call("perform_auto_focus_v3")
-    return {"ok": ok_from(r), "result": jsonable(r)}
+        out = {"ok": ok_from(r), "result": jsonable(r)}
+        if r == -15106:
+            out["hint"] = "Exposure too long for autofocus: set `exposure 1/60` or shorter."
+        return out
+
+    async def op(link):
+        focus = _pb("focus_pb2")
+        msg = focus.ReqAstroAutoFocus()
+        msg.mode = 1 if a.infinity else 0
+        await link.send(15004, MOD_FOCUS, msg)
+        # The reply to 15004 arrives when astro autofocus ends (Astro Dwarf relies on it).
+        ok = await link.wait(lambda: link.reply_after(15004), a.timeout)
+        if not ok:
+            return {"ok": False, "error": f"autofocus did not finish within {a.timeout:.0f}s"}
+        code = link.reply_after(15004)["code"]
+        out = _code_result(code, mode="infinity" if a.infinity else "astro")
+        pos = link.last("focus_position")
+        if pos:
+            out["focus_position"] = pos.get("pos")
+        if code == -15101:
+            out["hint"] = "Fast (infinity) focus needs one slow astro autofocus first: `autofocus --astro`."
+        return out
+    return run_link(op)
+
+
+def _progress_summary(link) -> dict:
+    p = link.last("stack_progress") or link.last("stack_progress_wide")
+    s = link.last("stacking") or link.last("stacking_wide")
+    out = {}
+    if p:
+        out.update(target=p.get("target_name"), taken=p.get("current_count"), stacked=p.get("stacked_count"),
+                   total=p.get("total_count"))
+        if p.get("shooting_time") is not None:
+            out["shooting_seconds"] = p.get("shooting_time")
+    if s:
+        out["state"] = s.get("state")
+    return out
+
+
+async def _follow_stack(link, minutes: float, start: int) -> dict:
+    from dwarflink import FINISHED
+    deadline = minutes * 60
+
+    def done():
+        ran = link.seen("stacking", "RUNNING", since=start) or link.seen("stacking_wide", "RUNNING", since=start)
+        if ran:
+            name = ran["event"]
+            if link.seen(name, *FINISHED, since=link.events.index(ran) + 1):
+                return "finished"
+        return None
+    res = await link.wait(done, deadline)
+    return {"finished": bool(res), **_progress_summary(link)}
 
 
 def cmd_stack(a) -> dict:
-    need_control_port()
-    if a.action == "start":
-        r = call("perform_takeAstroPhoto", ir_index=a.ir)
-    elif a.action == "stop":
-        r = call("perform_stopAstroPhoto")
-    elif a.action == "count":
+    if a.action == "count":
         if a.n is None:
             raise CliError("stack count needs a number")
+        need_control_port()
         r = call("perform_set_astro_stack_count_v3", a.n)
+        return {"ok": ok_from(r), "count": a.n}
+    if a.action == "stop":
+        async def stop(link):
+            astro = _pb("astro_pb2")
+            code = await link.request(11006, MOD_ASTRO, astro.ReqStopCaptureRawLiveStacking(), 15)
+            await link.wait(lambda: None, 3)
+            return _code_result(code, **_progress_summary(link))
+        return run_link(stop)
+
+    async def start(link):
+        astro = _pb("astro_pb2")
+        msg = astro.ReqCaptureRawLiveStacking()
+        msg.ir_index = a.ir
+        msg.force_start = False
+        begin = len(link.events)
+        code = await link.request(11005, MOD_ASTRO, msg, 20)
+        if code not in (0, None):
+            out = _code_result(code)
+            if code == -11513:
+                out["hint"] = "Stacking needs a GOTO first (the firmware stacks on the GOTO target)."
+            return out
+        if a.minutes <= 0:
+            await link.wait(lambda: None, 5)
+            return {"ok": True, "started": True, **_progress_summary(link),
+                    "note": "Stacking runs on the telescope; follow it with `watch`."}
+        res = await _follow_stack(link, a.minutes, begin)
+        res["ok"] = True
+        if not res["finished"]:
+            res["note"] = f"Still stacking after {a.minutes:g} min; `watch` follows it, `stack stop` ends it."
+        return res
+    return run_link(start)
+
+
+def cmd_watch(a) -> dict:
+    """Follow notifications for a while (or until a condition), then summarize."""
+    async def op(link):
+        start = len(link.events)
+        conds = {
+            "stack-done": lambda: _stack_done(link, start),
+            "tracking": lambda: link.seen("tracking", "RUNNING", since=start),
+            "calibrated": lambda: [e for e in link.events[start:] if e["event"] == "calibration_result"],
+        }
+        await link.wait(conds.get(a.until, lambda: None), a.seconds)
+        latest = {}
+        for e in link.events:
+            latest[e["event"]] = {k: v for k, v in e.items() if k not in ("cmd",)}
+        return {"ok": True, "seconds": a.seconds, "events": len(link.events),
+                "latest": latest, "stacking": _progress_summary(link)}
+    return run_link(op)
+
+
+def _stack_done(link, start):
+    from dwarflink import FINISHED
+    for name in ("stacking", "stacking_wide"):
+        if link.seen(name, *FINISHED, since=start):
+            return True
+    return False
+
+
+def cmd_status(a) -> dict:
+    """Full device state (16405), decoded: battery, mode, and what each camera / motor is doing."""
+    async def op(link):
+        tc = _pb("task_center_pb2")
+        from dwarflink import to_dict
+        before = len(link.replies.get(16405, []))
+        await link.send(16405, MOD_DEVICE_CONFIG, tc.ReqGetDeviceStateInfo())
+        got = await link.wait(lambda: len(link.replies.get(16405, [])) > before, 10)
+        if not got:
+            return {"ok": False, "error": "no device state reply"}
+        res = tc.ResGetDeviceStateInfo()
+        res.ParseFromString(link.replies[16405][before]["data"])
+        state = to_dict(res)
+        if a.full:
+            return {"ok": True, "state": state}
+        d = state.get("device_state_info", {})
+        tele, wide = state.get("tele_camera_state_info", {}), state.get("wide_camera_state_info", {})
+        mode = state.get("shooting_mode")
+        summary = {
+            "battery_pct": d.get("battery_info", {}).get("percentage"),
+            "charging_state": d.get("charging_state", {}).get("state"),
+            "storage_free_gb": d.get("storage_info", {}).get("available_size"),
+            "storage_total_gb": d.get("storage_info", {}).get("total_size"),
+            "body_temp_c": d.get("temperature", {}).get("temperature"),
+            "tele_sensor_temp_c": tele.get("cmos_temperature", {}).get("temperature"),
+            "wide_sensor_temp_c": wide.get("cmos_temperature", {}).get("temperature"),
+            "shooting_mode": mode, "shooting_mode_name": SHOOTING_MODES.get(mode, f"mode {mode}"),
+            "tele_focus_pos": state.get("focus_motor_state_info", {}).get("focus_position", {}).get("pos"),
+            "wide_focus_pos": state.get("wide_focus_motor_state_info", {}).get("focus_position", {}).get("pos"),
+            "we_hold_control": state.get("connection_state_info", {}).get("host_slave_mode", {}).get("lock"),
+            "tele_fov_deg": [round(tele.get("h_fov", 0), 2), round(tele.get("v_fov", 0), 2)],
+        }
+        motion = _compact(state.get("motion_motor_state_info") or {})
+        if motion:
+            summary["motors"] = motion
+        return {"ok": True, "summary": summary}
+    return run_link(op)
+
+
+# Shooting modes, per dwarf_utils' SHOOTING_MODE_* constants (field-checked on a Mini).
+SHOOTING_MODES = {1: "photo", 2: "astro (deep sky)", 3: "solar system", 8: "sun", 9: "moon", 10: "planet"}
+
+
+def _compact(d: Any) -> Any:
+    """Drop empty/zero leaves so the state dump stays readable."""
+    if isinstance(d, dict):
+        out = {k: _compact(v) for k, v in d.items()}
+        return {k: v for k, v in out.items() if v not in ({}, [], "", None, 0, 0.0, False)}
+    if isinstance(d, list):
+        return [x for x in (_compact(v) for v in d) if x not in ({}, [], "", None)]
+    return d
+
+
+def _album(media_type: int) -> list:
+    data = http_post("/album/list/mediaInfos", {"mediaType": media_type, "pageIndex": 0, "pageSize": 0},
+                     timeout=20)
+    items = data.get("data") or []
+    return sorted(items, key=lambda i: i.get("modificationTime", 0), reverse=True)
+
+
+def cmd_sessions(a) -> dict:
+    out = []
+    for item in _album(4)[: a.limit]:
+        d = item.get("astroImageDetails") or item.get("astroMultiImageDetails") or \
+            item.get("astroMosaicImageDetails") or {}
+        params = d.get("params") or {}
+        out.append({
+            "folder": item.get("fileName"), "target": d.get("target"),
+            "camera": "wide" if "_WIDE_" in str(item.get("fileName")) else "tele",
+            "restacked": item.get("astroSubType") == 2,
+            "stacked": d.get("shotsStacked"), "taken": d.get("shotsToStack"),
+            "total_exposure_s": d.get("totalExp"), "filter": params.get("filter"),
+            "ra_hours": d.get("floatHourRa"), "dec_deg": d.get("floatDegreeDec"),
+            "files": [f.get("path") for f in item.get("downloadInfos") or []],
+        })
+    return {"ok": True, "count": len(out), "sessions": out}
+
+
+def _fetch(path: str, dest_dir: Path) -> Path:
+    from urllib.parse import quote
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target = dest_dir / Path(path).name
+    if "stacked" in target.name and Path(path).parent.name:
+        target = dest_dir / f"{Path(path).parent.name}_{Path(path).name}"
+    url = f"http://{SETTINGS_NOW['ip']}{quote(path)}"
+    with urllib.request.urlopen(url, timeout=120) as resp, open(target, "wb") as fh:
+        while chunk := resp.read(1 << 20):
+            fh.write(chunk)
+    return target
+
+
+def cmd_download(a) -> dict:
+    dest = Path(a.to).expanduser() if a.to else DEFAULT_PICTURES
+    paths: list[str] = []
+    if a.latest_photo:
+        photos = _album(1)
+        if not photos:
+            raise CliError("no photos on the SD card")
+        paths = [photos[0]["downloadInfos"][0]["path"]]
+    elif a.latest_stack:
+        items = _album(4)
+        if not items:
+            raise CliError("no astro sessions on the SD card")
+        files = [f.get("path") for f in items[0].get("downloadInfos") or []]
+        paths = [p for p in files if a.all or p.endswith(".jpg")] or files[:1]
+    elif a.path:
+        paths = a.path
     else:
-        raise CliError(a.action)
-    return {"ok": ok_from(r), "result": jsonable(r)}
+        raise CliError("give a PATH, --latest-photo or --latest-stack")
+    saved = [str(_fetch(p, dest)) for p in paths]
+    return {"ok": True, "saved": saved}
+
+
+def cmd_end(a) -> dict:
+    """End an observing session: stop stacking and tracking, optionally park."""
+    async def op(link):
+        astro = _pb("astro_pb2")
+        stack = await link.request(11006, MOD_ASTRO, astro.ReqStopCaptureRawLiveStacking(), 10)
+        goto = await link.request(11004, MOD_ASTRO, astro.ReqStopGoto(), 10)
+        return {"stop_stacking": stack, "stop_tracking": goto}
+    res = run_link(op)
+    out = {"ok": True, **res}
+    if a.park:
+        out["park"] = cmd_motor_steps("park")(a)
+    return out
+
+
+def cmd_observe(a) -> dict:
+    """Whole session: connect, astro mode, (home + focus + calibrate), GOTO, settings, stack."""
+    steps: list[dict] = []
+
+    def step(name: str, result: dict) -> dict:
+        steps.append({"step": name, **{k: v for k, v in result.items() if k != "steps"}})
+        print(f"== {name}: {'ok' if result.get('ok') else result.get('error', 'failed')}", file=sys.stderr,
+              flush=True)
+        return result
+
+    def fail(msg: str) -> dict:
+        return {"ok": False, "error": msg, "steps": steps}
+
+    hit = _resolve_target(a)
+    if hit.get("solar_index") == 9:
+        raise CliError("Use `goto Sun --solar-filter` manually; observe won't point at the Sun.")
+    where = _visible_or_refuse(hit, a.force)
+    steps.append({"step": "target", "ok": True, **hit, **({"position_now": where} if where else {})})
+
+    step("connect", cmd_connect(a))
+    r = step("astro mode", cmd_mode(argparse.Namespace(which="astro")))
+    if not r.get("ok"):
+        return fail("could not enter astro mode")
+
+    calibrate = a.calibrate
+    if calibrate == "auto":
+        # A GOTO tells us whether the mount is calibrated: try it first.
+        g = step("goto (probe)", run_link(lambda link: _goto_on(link, hit, False, a.goto_timeout)))
+        calibrate = "yes" if g.get("code") in (-11511, -11505) else "no"
+        if not g.get("ok") and calibrate == "no":
+            return fail(f"GOTO failed: {g.get('error')}")
+    if calibrate == "yes":
+        r = step("home", cmd_motor_steps("home")(a))
+        if not r.get("ok"):
+            return fail("homing failed")
+        af = step("astro autofocus", cmd_autofocus(argparse.Namespace(astro=True, infinity=False, timeout=180)))
+        if not af.get("ok"):
+            step("infinity focus", cmd_autofocus(argparse.Namespace(astro=False, infinity=True, timeout=120)))
+        # Astro Dwarf's calibration settings: 1 s, gain 80, Astro filter.
+        step("calibration exposure", cmd_exposure(argparse.Namespace(value="1", camera="tele", astro=True)))
+        step("calibration gain", cmd_gain(argparse.Namespace(value="80", camera="tele", astro=True)))
+        step("calibration filter", cmd_filter(argparse.Namespace(value="astro", astro=True)))
+        time.sleep(5)
+        r = step("calibrate", cmd_calibrate(argparse.Namespace(timeout=a.calibrate_timeout, no_wait=False)))
+        if not r.get("ok"):
+            return fail(f"calibration failed: {r.get('error')}")
+        g = step("goto", run_link(lambda link: _goto_on(link, hit, False, a.goto_timeout)))
+        if not g.get("ok"):
+            return fail(f"GOTO failed: {g.get('error')}")
+    elif calibrate == "no" and a.calibrate == "no":
+        g = step("goto", run_link(lambda link: _goto_on(link, hit, False, a.goto_timeout)))
+        if not g.get("ok"):
+            return fail(f"GOTO failed: {g.get('error')}" + (f" ({g['hint']})" if g.get("hint") else ""))
+
+    if "solar_index" in hit:
+        return {"ok": True, "steps": steps,
+                "note": "Planet/Moon is centred and tracking; use `photo` (stacking is for deep-sky targets)."}
+
+    step("exposure", cmd_exposure(argparse.Namespace(value=a.exposure, camera="tele", astro=True)))
+    step("gain", cmd_gain(argparse.Namespace(value=str(a.gain), camera="tele", astro=True)))
+    step("filter", cmd_filter(argparse.Namespace(value=a.filter, astro=True)))
+    step("frame count", cmd_stack(argparse.Namespace(action="count", n=a.count)))
+    time.sleep(a.settle)   # Astro Dwarf waits ~17 s after a GOTO before stacking
+    r = step("stack", cmd_stack(argparse.Namespace(action="start", n=None, ir=FILTERS[a.filter] or 1,
+                                                   minutes=a.minutes)))
+    return {"ok": bool(r.get("ok")), "steps": steps,
+            "stacking": {k: r.get(k) for k in ("finished", "taken", "stacked", "total", "state") if k in r},
+            "next": "`watch --until stack-done` to follow, `download --latest-stack` when done, `end --park`."}
 
 
 def cmd_move(a) -> dict:
@@ -683,7 +1177,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("ping", help="check which telescope ports answer").set_defaults(fn=cmd_ping)
     sub.add_parser("info", help="device identity over HTTP (passwords redacted)").set_defaults(fn=cmd_info)
     sub.add_parser("connect", help="host lock + sync time, timezone, location").set_defaults(fn=cmd_connect)
-    sub.add_parser("state", help="device state (battery, mode, focus...)").set_defaults(fn=cmd_state)
+    s = sub.add_parser("status", help="decoded device state: mode, cameras, motors, battery")
+    s.add_argument("--full", action="store_true", help="include empty/zero fields")
+    s.set_defaults(fn=cmd_status)
+    s = sub.add_parser("lookup", help="resolve a target name; altitude now and best time tonight")
+    s.add_argument("name", nargs="+")
+    s.set_defaults(fn=cmd_lookup)
     sub.add_parser("position", help="motor angles from the encoders (read-only)").set_defaults(fn=cmd_position)
     sub.add_parser("home", help="home the motors and go to the home pose (do before calibrate)").set_defaults(fn=cmd_motor_steps("home"))
     sub.add_parser("park", help="home pitch and fold the barrel, lens straight down").set_defaults(fn=cmd_motor_steps("park"))
@@ -713,34 +1212,71 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--wide", action="store_true")
     s.set_defaults(fn=cmd_photo)
 
-    s = sub.add_parser("goto", help="GOTO RA/Dec (needs prior calibration)")
-    s.add_argument("--ra", required=True, help="hours, decimal or hh:mm:ss.s")
-    s.add_argument("--dec", required=True, help="degrees, decimal or +dd:mm:ss.s")
-    s.add_argument("--name", required=True)
+    def target_args(s):
+        s.add_argument("target", nargs="?", help="name: M42, Orion Nebula, NGC 7000, Jupiter, Moon...")
+        s.add_argument("--ra", help="instead of a name: hours, decimal or hh:mm:ss")
+        s.add_argument("--dec", help="degrees, decimal or +dd:mm:ss")
+        s.add_argument("--name", help="label for the session (default: the resolved name)")
+        s.add_argument("--force", action="store_true", help="allow targets below 10 deg altitude")
+
+    s = sub.add_parser("goto", help="GOTO a target and wait until it is tracking (needs calibration)")
+    target_args(s)
     s.add_argument("--goto-only", action="store_true", help="slew without starting tracking")
+    s.add_argument("--solar-filter", action="store_true", help="required for the Sun")
+    s.add_argument("--timeout", type=float, default=240)
     s.set_defaults(fn=cmd_goto)
 
-    s = sub.add_parser("goto-solar", help="GOTO a planet, the Moon or the Sun")
-    s.add_argument("target", help=", ".join(SOLAR))
-    s.set_defaults(fn=cmd_goto_solar)
+    s = sub.add_parser("goto-solar", help="same as `goto <planet|moon|sun>`")
+    target_args(s)
+    s.add_argument("--goto-only", action="store_true")
+    s.add_argument("--solar-filter", action="store_true")
+    s.add_argument("--timeout", type=float, default=240)
+    s.set_defaults(fn=cmd_goto)
 
-    sub.add_parser("stop-goto").set_defaults(fn=cmd_simple("perform_stop_goto"))
-    sub.add_parser("calibrate", help="astro plate-solve calibration").set_defaults(fn=cmd_simple("perform_calibration"))
+    sub.add_parser("stop-goto", help="stop slewing / tracking").set_defaults(fn=cmd_simple("perform_stop_goto"))
+    s = sub.add_parser("calibrate", help="plate-solve calibration from `home`; waits for the result")
+    s.add_argument("--timeout", type=float, default=300)
+    s.add_argument("--no-wait", action="store_true")
+    s.set_defaults(fn=cmd_calibrate)
     sub.add_parser("stop-calibrate").set_defaults(fn=cmd_simple("perform_stop_calibration"))
     sub.add_parser("polar-align").set_defaults(fn=cmd_simple("start_polar_align"))
     sub.add_parser("stop-polar-align").set_defaults(fn=cmd_simple("stop_polar_align"))
 
-    s = sub.add_parser("autofocus", help="photo autofocus, or --astro / --infinity")
-    s.add_argument("--astro", action="store_true", help="astro (star) autofocus")
-    s.add_argument("--infinity", action="store_true", help="fast astro focus to infinity")
+    s = sub.add_parser("autofocus", help="photo autofocus, or --astro (on stars) / --infinity; waits")
+    s.add_argument("--astro", action="store_true", help="slow astro autofocus on stars")
+    s.add_argument("--infinity", action="store_true", help="fast focus to infinity (after one --astro)")
+    s.add_argument("--timeout", type=float, default=180)
     s.set_defaults(fn=cmd_autofocus)
     sub.add_parser("stop-autofocus").set_defaults(fn=cmd_simple("perform_stop_autofocus"))
 
-    s = sub.add_parser("stack", help="astro stacking: start | stop | count N")
+    s = sub.add_parser("stack", help="astro stacking: count N | start [--minutes M] | stop")
     s.add_argument("action", choices=["start", "stop", "count"])
     s.add_argument("n", nargs="?", type=int)
     s.add_argument("--ir", type=int, default=1, choices=[1, 2], help="1 astro, 2 duo-band")
+    s.add_argument("--minutes", type=float, default=0, help="follow progress this long (0 = return at once)")
     s.set_defaults(fn=cmd_stack)
+
+    s = sub.add_parser("watch", help="follow telescope notifications, then summarize")
+    s.add_argument("--seconds", type=float, default=30)
+    s.add_argument("--until", choices=["stack-done", "tracking", "calibrated"])
+    s.set_defaults(fn=cmd_watch)
+
+    s = sub.add_parser("observe", help="whole session: astro mode, calibrate if needed, GOTO, stack")
+    target_args(s)
+    s.add_argument("--exposure", default="15", help="seconds per frame (default 15)")
+    s.add_argument("--gain", type=int, default=80)
+    s.add_argument("--filter", choices=["astro", "duo"], default="astro")
+    s.add_argument("--count", type=int, default=100, help="frames to stack")
+    s.add_argument("--calibrate", choices=["auto", "yes", "no"], default="auto")
+    s.add_argument("--minutes", type=float, default=0, help="follow stacking this long")
+    s.add_argument("--settle", type=float, default=15, help="seconds between GOTO and stacking")
+    s.add_argument("--goto-timeout", type=float, default=240)
+    s.add_argument("--calibrate-timeout", type=float, default=300)
+    s.set_defaults(fn=cmd_observe)
+
+    s = sub.add_parser("end", help="stop stacking and tracking; --park folds the scope")
+    s.add_argument("--park", action="store_true")
+    s.set_defaults(fn=cmd_end)
 
     s = sub.add_parser("move", help="nudge the mount with the joystick, then stop")
     s.add_argument("--angle", type=float, required=True, help="degrees 0-360")
@@ -754,9 +1290,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_light)
 
     s = sub.add_parser("album", help="list media on the telescope (HTTP)")
-    s.add_argument("--media-type", type=int, default=6, help="6 = astro sessions")
+    s.add_argument("--media-type", type=int, default=1,
+                   help="1 photos, 4 astro sessions, 6 tele astro, 7 restacked")
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(fn=cmd_album)
+
+    s = sub.add_parser("sessions", help="astro sessions on the SD card, newest first")
+    s.add_argument("--limit", type=int, default=10)
+    s.set_defaults(fn=cmd_sessions)
+
+    s = sub.add_parser("download", help="copy files from the telescope (default ~/Pictures/DWARF)")
+    s.add_argument("path", nargs="*", help="paths as shown by `album` / `sessions`")
+    s.add_argument("--latest-photo", action="store_true")
+    s.add_argument("--latest-stack", action="store_true", help="newest astro session's stacked JPG")
+    s.add_argument("--all", action="store_true", help="with --latest-stack: every file (incl. 16-bit)")
+    s.add_argument("--to", help="destination folder")
+    s.set_defaults(fn=cmd_download)
 
     for action in ("reboot", "poweroff"):
         s = sub.add_parser(action)
@@ -804,7 +1353,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # report library failures as JSON too
         out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     out = {"command": args.command, **out}
-    sys.stdout.write(json.dumps(out, indent=2, default=repr) + "\n")
+    sys.stdout.write(json.dumps(out, indent=2, default=repr, ensure_ascii=False) + "\n")
     sys.stdout.flush()
     # The library leaves websocket threads running; don't hang on exit.
     os._exit(0 if out.get("ok") else 1)
