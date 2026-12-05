@@ -17,9 +17,11 @@ every run, because the library reads both from the current directory.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import inspect
 import json
+import math
 import os
 import socket
 import sys
@@ -320,7 +322,15 @@ def run_link(op, timeout_note: str = ""):
     async def go():
         async with Link(SETTINGS_NOW["ip"]) as link:
             return await op(link)
-    return asyncio.run(go())
+    try:
+        return asyncio.run(go())
+    finally:
+        # Our socket uses the same client id as the library's, so the firmware
+        # drops the library's cached connection when we connect. Forget it, so
+        # the library's next call opens a fresh one instead of failing silently.
+        with contextlib.suppress(Exception):
+            from dwarf_python_api.lib import websockets_utils
+            websockets_utils.client_instance = None
 
 
 def _pb(name: str):
@@ -823,6 +833,352 @@ def cmd_observe(a) -> dict:
             "next": "`watch --until stack-done` to follow, `download --latest-stack` when done, `end --park`."}
 
 
+# --------------------------------------------------------------------------- open-sky finder
+# Pitch moves are absolute (14001 RunTo on motor 2; 0 = lens straight down, 90 =
+# horizon, 180 = straight up). The Mini's rotation has no home sensor, so turns
+# are timed: 14000 run motor 1, sleep, 14002 stop. `measure-turn` learns the real
+# rate and which way the wide image moves, and saves them in settings.
+
+TURN_SPEED = 10.0          # ReqMotorRun speed (the firmware's gears: 0.1, 1, 5, 10, 30)
+PITCH_LIMITS = (95.0, 178.0)
+
+
+def _motor_code(reply: dict | None) -> int | None:
+    if not reply:
+        return None
+    lib()
+    from dwarf_python_api.proto import motor_control_pb2
+    res = motor_control_pb2.ResMotor()
+    with contextlib.suppress(Exception):
+        res.ParseFromString(reply["data"])
+        return res.code
+    return reply.get("code")
+
+
+async def _motor_req(link, cmd: int, msg, timeout: float = 10) -> int | None:
+    before = len(link.replies.get(cmd, []))
+    await link.send(cmd, 6, msg)
+    got = await link.wait(lambda: len(link.replies.get(cmd, [])) > before, timeout)
+    return _motor_code(link.replies[cmd][before]) if got else None
+
+
+async def _motor_pos(link, mid: int) -> tuple[int | None, float | None]:
+    lib()
+    from dwarf_python_api.proto import motor_control_pb2
+    req = motor_control_pb2.ReqMotorGetPosition()
+    req.id = mid
+    for _ in range(3):
+        before = len(link.replies.get(14011, []))
+        await link.send(14011, 6, req)
+        if not await link.wait(lambda: len(link.replies.get(14011, [])) > before, 3):
+            continue
+        for rep in link.replies[14011][before:]:
+            res = motor_control_pb2.ResMotorPosition()
+            with contextlib.suppress(Exception):
+                res.ParseFromString(rep["data"])
+            if res.id == mid:
+                return res.code, (res.position if res.code == 0 else None)
+    return None, None
+
+
+def pitch_to(target: float, timeout: float = 90) -> dict:
+    """Absolute pitch move; resets pitch first if the motor is unhomed."""
+    if not PITCH_LIMITS[0] <= target <= PITCH_LIMITS[1]:
+        raise CliError(f"pitch {target} outside {PITCH_LIMITS} (0 = down, 90 = horizon, 180 = up)")
+    need_control_port()
+    lib()
+    from dwarf_python_api.proto import motor_control_pb2
+
+    code, _ = run_link(lambda link: _motor_pos(link, 2))
+    reset = False
+    if code != 0:
+        reset = True
+        if call("motor_action", 6) is not True:
+            return {"ok": False, "error": "pitch reset failed (see stderr log)"}
+
+    async def op(link):
+        msg = motor_control_pb2.ReqMotorRunTo()
+        msg.id, msg.end_position, msg.speed = 2, float(target), 10.0
+        msg.speed_ramping, msg.resolution_level = 100, 2
+        rc = await _motor_req(link, 14001, msg, 15)
+        deadline, last, still = time.monotonic() + timeout, None, 0
+        while time.monotonic() < deadline:
+            c, pos = await _motor_pos(link, 2)
+            if pos is not None:
+                if abs(pos - target) < 0.5:
+                    return {"ok": True, "pitch": round(pos, 2), "reply": rc}
+                still = still + 1 if last is not None and abs(pos - last) < 0.05 else 0
+                if still >= 4:
+                    return {"ok": abs(pos - target) < 2, "pitch": round(pos, 2), "reply": rc,
+                            "note": "motor stopped short of the target"}
+                last = pos
+            await asyncio.sleep(0.5)
+        return {"ok": False, "error": "pitch move timed out", "pitch": last, "reply": rc}
+
+    import asyncio
+    out = run_link(op)
+    out["reset_first"] = reset
+    return out
+
+
+def turn_by(degrees: float, seconds: float | None = None) -> dict:
+    """Timed relative rotation. Positive = the direction measure-turn calls positive."""
+    if seconds is None and abs(degrees) < 0.3:
+        return {"ok": True, "turned_deg": 0}
+    need_control_port()
+    lib()
+    from dwarf_python_api.proto import motor_control_pb2
+    rate = float(SETTINGS_NOW.get("turn_rate") or TURN_SPEED)
+    lag = float(SETTINGS_NOW.get("turn_lag") or 0.0)
+    fixed = seconds is not None
+    if seconds is None:
+        seconds = abs(degrees) / rate + lag
+    if seconds > 60:
+        raise CliError(f"turn of {degrees} deg would take {seconds:.0f}s; refusing (max 60 s)")
+
+    async def op(link):
+        import asyncio
+        run = motor_control_pb2.ReqMotorRun()
+        run.id, run.speed, run.direction = 1, TURN_SPEED, degrees > 0
+        run.speed_ramping, run.resolution_level = 100, 3
+        stop = motor_control_pb2.ReqMotorStop()
+        stop.id = 1
+        t0 = time.monotonic()
+        rc = await _motor_req(link, 14000, run, 5)
+        if rc not in (0, None):
+            await _motor_req(link, 14002, stop, 5)
+            return {"ok": False, "code": rc, "error": error_name(rc) or f"motor run refused ({rc})"}
+        await asyncio.sleep(max(0.0, seconds - (time.monotonic() - t0)))
+        sc = await _motor_req(link, 14002, stop, 5)
+        await asyncio.sleep(0.8)          # let it coast to a stop
+        return {"ok": sc in (0, None), "turned_deg": round(degrees, 1) if not fixed else None, "seconds": round(seconds, 2),
+                "run_reply": rc, "stop_reply": sc,
+                "rate_measured": bool(SETTINGS_NOW.get("turn_rate"))}
+    return run_link(op)
+
+
+def _wide_photo(dest: Path, name: str, timeout: float = 45) -> Path:
+    """Take a wide photo and download it as dest/name.jpg."""
+    photos = _album(1)
+    before = photos[0]["downloadInfos"][0]["path"] if photos else None
+    call("perform_takeWidePhoto")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(1.5)
+        photos = _album(1)
+        newest = photos[0]["downloadInfos"][0]["path"] if photos else None
+        print(f"   waiting for photo: newest on card {Path(newest).name if newest else None}",
+              file=sys.stderr, flush=True)
+        if newest and newest != before and "WIDE" in newest.upper():
+            got = _fetch(newest, dest)
+            final = dest / f"{name}.jpg"
+            got.replace(final)
+            return final
+    raise CliError("wide photo did not appear on the SD card")
+
+
+def _wide_fov() -> tuple[float, float]:
+    s = SETTINGS_NOW
+    if s.get("wide_hfov") and s.get("wide_vfov"):
+        return float(s["wide_hfov"]), float(s["wide_vfov"])
+    return 42.65, 24.45            # Dwarf Mini wide camera, from `status`
+
+
+def _refine_yaw(shots: list[dict], target_yaw: float, dest: Path, tries: int = 2) -> dict:
+    """Photo-feedback correction after a timed turn (timed turns drift ~1% of travel).
+
+    Matches a fresh wide photo against the sweep shot nearest the target, at the
+    sweep pitch, to see where the head really points relative to the scene the
+    patch was chosen from, then turns by the difference.
+    """
+    import skyfind
+    hfov, _ = _wide_fov()
+    deg_per_px = hfov / 640
+    sign = 1 if SETTINGS_NOW.get("wide_flip_x") else -1    # scene dx per +1 deg yaw
+    ref = min(shots, key=lambda s: abs(s["yaw"] - target_yaw))
+    log = []
+    for i in range(tries):
+        photo = _wide_photo(dest, f"refine{i}")
+        dx, dy, score = skyfind.measure_shift(ref["path"], photo)
+        if score < 0.5:
+            log.append({"match": score, "note": "no reliable match; kept dead-reckoned position"})
+            break
+        actual = ref["yaw"] + sign * dx * deg_per_px
+        err = target_yaw - actual
+        entry = {"match": score, "pointing_yaw": round(actual, 2), "error_deg": round(err, 2)}
+        log.append(entry)
+        if abs(err) < 1.0:
+            break
+        entry["correction"] = turn_by(err)
+    return {"ok": True, "reference_shot": Path(ref["path"]).name, "iterations": log}
+
+
+def cmd_point(a) -> dict:
+    if a.pitch is None and a.turn is None:
+        raise CliError("give --pitch DEG (0 down, 90 horizon, 180 up) and/or --turn DEG")
+    out: dict = {"ok": True}
+    if a.turn is not None:
+        out["turn"] = turn_by(a.turn)
+        out["ok"] &= out["turn"].get("ok", False)
+    if a.pitch is not None:
+        out["pitch"] = pitch_to(a.pitch)
+        out["ok"] &= out["pitch"].get("ok", False)
+    return out
+
+
+def cmd_measure_turn(a) -> dict:
+    """Learn the turn rate/lag and the wide camera's scale and orientation from photo shifts.
+
+    Moves the head: pitch to --pitch, two timed turns (short, long), then +8 deg
+    of pitch, with a wide photo before and after each. Pitch is encoder-exact,
+    so the raise calibrates degrees per pixel; the two turns then give the rate
+    and the start/stop lag of a timed turn. Point it at a scene with detail.
+    """
+    import skyfind
+    dest = Path(a.out).expanduser() if a.out else STATE_DIR / "measure-turn"
+    dest.mkdir(parents=True, exist_ok=True)
+    p0 = pitch_to(a.pitch)
+    if not p0.get("ok"):
+        return {"ok": False, "error": "could not set pitch", "pitch": p0}
+    T1, T2, RAISE = a.short, a.long, 8.0
+    shots = [_wide_photo(dest, "a_start")]
+    t1 = turn_by(1, seconds=T1)
+    shots.append(_wide_photo(dest, "b_short_turn"))
+    t2 = turn_by(1, seconds=T2)
+    shots.append(_wide_photo(dest, "c_long_turn"))
+    p1 = pitch_to(a.pitch + RAISE)
+    shots.append(_wide_photo(dest, "d_raised"))
+    width = 640
+    s1 = skyfind.measure_shift(shots[0], shots[1], width)
+    s2 = skyfind.measure_shift(shots[1], shots[2], width)
+    s3 = skyfind.measure_shift(shots[2], shots[3], width)
+    out = {"ok": True, "photos": [str(p) for p in shots],
+           "matches": {"short_turn": s1[2], "long_turn": s2[2], "raise": s3[2]},
+           "shifts_px": {"short_turn": s1[:2], "long_turn": s2[:2], "raise": s3[:2]},
+           "turns": [t1, t2], "pitch_after": p1}
+    if min(s1[2], s2[2], s3[2]) < 0.5 or abs(s3[1]) < 20:
+        out.update(ok=False, error="shift measurement unreliable: point at something with detail "
+                                   "(not blank sky or a plain wall) and run again")
+        return out
+    deg_per_px = RAISE / abs(s3[1])
+    th1, th2 = abs(s1[0]) * deg_per_px, abs(s2[0]) * deg_per_px
+    rate = (th2 - th1) / (T2 - T1)
+    if rate <= 0:
+        out.update(ok=False, error=f"inconsistent turns ({th1:.1f} deg in {T1}s, {th2:.1f} deg in {T2}s)")
+        return out
+    lag = T1 - th1 / rate
+    flip_x = s1[0] > 0          # turning positive moved the scene right: image x runs against yaw
+    flip_y = s3[1] < 0          # raising should move the scene down when the image is upright
+    hfov = deg_per_px * width
+    vfov = hfov * 9 / 16
+    out.update(short_turn_deg=round(th1, 2), long_turn_deg=round(th2, 2),
+               turn_rate_deg_per_s=round(rate, 3), turn_lag_s=round(lag, 3),
+               wide_hfov=round(hfov, 2), wide_vfov=round(vfov, 2),
+               wide_flip_x=flip_x, wide_flip_y=flip_y)
+    if a.save:
+        st = load_settings()
+        st.update(turn_rate=round(rate, 3), turn_lag=round(lag, 3), wide_hfov=round(hfov, 2),
+                  wide_vfov=round(vfov, 2), wide_flip_x=flip_x, wide_flip_y=flip_y)
+        save_settings(st)
+        SETTINGS_NOW.update(st)
+    out["saved"] = bool(a.save)
+    return out
+
+
+def cmd_sky_scan(a) -> dict:
+    """Start up, raise to --pitch, sweep wide photos, pick the largest open patch, go there, calibrate."""
+    import skyfind
+    import sky as skymod
+    from datetime import datetime, timezone as tz
+    steps: list[dict] = []
+
+    def step(name, res):
+        steps.append({"step": name, **res})
+        print(f"== {name}: {'ok' if res.get('ok') else res.get('error', 'failed')}", file=sys.stderr, flush=True)
+        return res
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = (Path(a.out).expanduser() if a.out else DEFAULT_PICTURES / "sky-scan") / stamp
+    dest.mkdir(parents=True, exist_ok=True)
+    hfov, vfov = _wide_fov()
+    flip_x = bool(SETTINGS_NOW.get("wide_flip_x", False))
+    flip_y = bool(SETTINGS_NOW.get("wide_flip_y", False))
+
+    sun_alt = None
+    if SETTINGS_NOW.get("latitude") is not None:
+        now = datetime.now(tz.utc)
+        sun_alt = skymod.alt_az(*skymod.sun_radec(now), float(SETTINGS_NOW["latitude"]),
+                                float(SETTINGS_NOW["longitude"]), now)[0]
+
+    if not a.no_connect:
+        step("connect", cmd_connect(a))
+    step("photo mode", cmd_mode(argparse.Namespace(which="photo")))
+    if a.wide_exposure:
+        step("wide exposure", cmd_exposure(argparse.Namespace(value=a.wide_exposure, camera="wide", astro=False)))
+    if a.wide_gain:
+        step("wide gain", cmd_gain(argparse.Namespace(value=a.wide_gain, camera="wide", astro=False)))
+
+    r = step(f"pitch to {a.pitch}", pitch_to(a.pitch))
+    if not r.get("ok"):
+        return {"ok": False, "error": "could not raise the scope", "steps": steps}
+
+    n = a.shots or max(1, math.ceil(a.span / a.step))
+    shots, yaw = [], 0.0
+    for i in range(n):
+        if i:
+            r = step(f"turn {a.step:+g}", turn_by(a.step))
+            if not r.get("ok"):
+                break                       # rotation limit or refusal: analyse what we have
+            yaw += a.step
+        time.sleep(a.settle)
+        path = _wide_photo(dest, f"shot{i:02d}_yaw{yaw:+04.0f}")
+        shots.append({"path": str(path), "yaw": yaw, "pitch": a.pitch})
+        print(f"   photo {i + 1}/{n} at yaw {yaw:+.0f}: {path.name}", file=sys.stderr, flush=True)
+
+    day = (sun_alt > -6) if sun_alt is not None else None
+    for s in shots:
+        m = skyfind.sky_mask(s["path"], day=day)
+        s.update(mask=m["mask"], sky_fraction=m["sky_fraction"], day=m["day"])
+    target = skyfind.choose_target(shots, hfov, vfov, flip_x, flip_y, min_deg=a.min_patch)
+    strip = skyfind.render(shots, target, dest / "sweep.jpg", hfov, flip_x, flip_y)
+    summary = {k: v for k, v in target.items() if not k.startswith("_")}
+    result = {"steps": steps, "photos": [s["path"] for s in shots], "sweep_image": str(strip),
+              "per_shot_sky": [{"yaw": s["yaw"], "sky_fraction": s["sky_fraction"]} for s in shots],
+              "target": summary, "sun_alt_deg": None if sun_alt is None else round(sun_alt, 1),
+              "orientation_measured": "turn_rate" in SETTINGS_NOW}
+    (dest / "scan.json").write_text(json.dumps(result, indent=1, default=str))
+
+    if not target.get("found"):
+        return {"ok": False, "error": f"no open patch of at least {a.min_patch} deg found; "
+                                      "look at sweep_image", **result}
+    goal_pitch = min(max(target["pitch"], PITCH_LIMITS[0]), PITCH_LIMITS[1])
+    if a.no_move:
+        return {"ok": True, **result, "note": "--no-move: scope left at the last shot"}
+    r = step(f"turn to patch ({target['yaw'] - yaw:+.1f} deg)", turn_by(target["yaw"] - yaw))
+    if not r.get("ok"):
+        return {"ok": False, "error": "turn to the open patch failed", **result}
+    if not a.no_refine:
+        r = step("refine aim from photo", _refine_yaw(shots, target["yaw"], dest))
+        result["refine"] = r
+    r = step(f"pitch to {goal_pitch}", pitch_to(goal_pitch))
+    if not r.get("ok"):
+        return {"ok": False, "error": "pitch to the open patch failed", **result}
+
+    if a.no_calibrate:
+        return {"ok": True, **result}
+    if sun_alt is not None and sun_alt > -12 and not a.force_calibrate:
+        return {"ok": True, **result,
+                "note": f"Sun at {sun_alt:.0f}°: too bright to plate-solve, skipped calibration "
+                        "(--force-calibrate to try anyway)."}
+    step("astro mode", cmd_mode(argparse.Namespace(which="astro")))
+    step("calibration exposure", cmd_exposure(argparse.Namespace(value="1", camera="tele", astro=True)))
+    step("calibration gain", cmd_gain(argparse.Namespace(value="80", camera="tele", astro=True)))
+    step("calibration filter", cmd_filter(argparse.Namespace(value="astro", astro=True)))
+    time.sleep(5)
+    r = step("calibrate", cmd_calibrate(argparse.Namespace(timeout=a.calibrate_timeout, no_wait=False)))
+    return {"ok": bool(r.get("ok")), **result, "calibration": r}
+
+
 def cmd_move(a) -> dict:
     need_control_port()
     if not 0 < a.speed <= 1:
@@ -1277,6 +1633,37 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("end", help="stop stacking and tracking; --park folds the scope")
     s.add_argument("--park", action="store_true")
     s.set_defaults(fn=cmd_end)
+
+    s = sub.add_parser("point", help="absolute pitch (0 down, 90 horizon, 180 up) and/or timed turn")
+    s.add_argument("--pitch", type=float)
+    s.add_argument("--turn", type=float, help="relative rotation in degrees (+/-)")
+    s.set_defaults(fn=cmd_point)
+
+    s = sub.add_parser("measure-turn", help="learn turn rate + wide image orientation (moves the head)")
+    s.add_argument("--pitch", type=float, default=120)
+    s.add_argument("--short", type=float, default=1.2, help="seconds of the short turn")
+    s.add_argument("--long", type=float, default=2.8, help="seconds of the long turn")
+    s.add_argument("--no-save", dest="save", action="store_false")
+    s.add_argument("--out")
+    s.set_defaults(fn=cmd_measure_turn)
+
+    s = sub.add_parser("sky-scan", help="raise, sweep wide photos, go to the largest open sky, calibrate")
+    s.add_argument("--pitch", type=float, default=135, help="0 down, 90 horizon, 180 up (default 135)")
+    s.add_argument("--span", type=float, default=360, help="degrees of rotation to cover")
+    s.add_argument("--step", type=float, default=36, help="degrees between shots (wide FOV is ~43)")
+    s.add_argument("--shots", type=int, help="override the shot count")
+    s.add_argument("--settle", type=float, default=1.5)
+    s.add_argument("--min-patch", type=float, default=8, help="smallest acceptable patch, degrees")
+    s.add_argument("--wide-exposure", help="e.g. 1 at night (default: camera's current)")
+    s.add_argument("--wide-gain")
+    s.add_argument("--no-connect", action="store_true")
+    s.add_argument("--no-move", action="store_true", help="only scan and report")
+    s.add_argument("--no-refine", action="store_true", help="skip the photo-feedback aim correction")
+    s.add_argument("--no-calibrate", action="store_true")
+    s.add_argument("--force-calibrate", action="store_true", help="calibrate even if the Sun is up")
+    s.add_argument("--calibrate-timeout", type=float, default=300)
+    s.add_argument("--out", help="folder for the photos (default ~/Pictures/DWARF/sky-scan)")
+    s.set_defaults(fn=cmd_sky_scan)
 
     s = sub.add_parser("move", help="nudge the mount with the joystick, then stop")
     s.add_argument("--angle", type=float, required=True, help="degrees 0-360")

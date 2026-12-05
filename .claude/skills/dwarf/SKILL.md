@@ -1,6 +1,6 @@
 ---
 name: dwarf
-description: Control a DWARF smart telescope (Dwarf II, Dwarf 3, Dwarf Mini) from the command line through stevejcl/dwarf_python_api - check it's reachable, read device info and camera parameters, set exposure/gain/filter, take photos, look up sky objects by name and when they're visible, calibrate, GOTO and track a target, astro autofocus, run and follow a stacking session end to end (`observe`), download stacked images, nudge the mount, home/park, join it to home Wi-Fi over Bluetooth, reboot. Use this whenever the user wants to observe, image, or plan a night with their telescope, or to talk to, test, poke, or script it directly ("image the Orion Nebula tonight", "what's up right now", "goto M31", "how's the stack going", "download last night's picture", "is the telescope reachable", "try command 10037 on the hardware"), even if they don't say "CLI".
+description: Control a DWARF smart telescope (Dwarf II, Dwarf 3, Dwarf Mini) from the command line through stevejcl/dwarf_python_api - check it's reachable, read device info and camera parameters, set exposure/gain/filter, take photos, look up sky objects by name and when they're visible, calibrate, GOTO and track a target, astro autofocus, find the largest open patch of sky from a sweep of wide photos and calibrate there (`sky-scan`), run and follow a stacking session end to end (`observe`), download stacked images, nudge the mount, home/park, join it to home Wi-Fi over Bluetooth, reboot. Use this whenever the user wants to observe, image, or plan a night with their telescope, or to talk to, test, poke, or script it directly ("find open sky and calibrate", "image the Orion Nebula tonight", "what's up right now", "goto M31", "how's the stack going", "download last night's picture", "is the telescope reachable", "try command 10037 on the hardware"), even if they don't say "CLI".
 ---
 
 # DWARF telescope CLI
@@ -24,8 +24,9 @@ dwarf ping 2>/dev/null
 words, so the variable form fails on macOS.)
 
 If `.venv` is missing, create it:
-`python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -e .`
-(the package declares no dependencies on purpose, so `requirements.txt` is needed).
+`python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -e . numpy pillow`
+(the package declares no dependencies on purpose, so `requirements.txt` is needed;
+numpy and Pillow are only for `sky-scan` / `measure-turn` image analysis).
 Append `2>/dev/null` to keep output to the JSON; drop it when a command fails
 and you need the library's log to see why.
 
@@ -55,7 +56,7 @@ Models: `dwarf2`, `dwarf3`, `mini`. The model picks the exposure table and the
 3. `connect` once per power-on: it syncs time, timezone and location. Then
    give the firmware a few seconds before reading `params`.
 
-The telescope is physical hardware outdoors. Motion (`observe`, `goto`, `goto-solar`,
+The telescope is physical hardware outdoors. Motion (`sky-scan`, `measure-turn`, `point`, `observe`, `goto`, `goto-solar`,
 `move`, `home`, `park`, `end --park`, `calibrate`, `polar-align`, `autofocus`), `reboot`,
 `poweroff` and `wifi` act on the real device, so do them when the user asked for that
 action, not as a side-effect of exploring. Read-only commands (`ping`, `info`, `status`,
@@ -91,6 +92,9 @@ asks and has a solar filter on (`goto sun` refuses without `--solar-filter`;
 | `watch [--seconds 30] [--until stack-done\|tracking\|calibrated]` | Listen to the telescope's progress notifications and summarize: stack counts, GOTO/tracking/calibration state, temperatures. Use it to check on a running session |
 | `observe TARGET [options]` | A whole session in one command (see below) |
 | `end [--park]` | Stop stacking and tracking; `--park` then folds the scope |
+| `point [--pitch DEG] [--turn DEG]` | Pitch is absolute and encoder-exact: 0 = lens straight down (parked), 90 = horizon, 180 = straight up (allowed 95–178). Resets pitch first if it's unhomed. `--turn` is a timed relative rotation (the Mini has no rotation encoder), accurate to ~1% of travel once `measure-turn` has run |
+| `measure-turn [--pitch 120]` | One-off, per telescope: two timed turns and an 8° raise with wide photos in between; learns the turn rate and lag, the wide camera's degrees per pixel, and which way its image is mirrored. Saved in settings; `sky-scan` needs it. Point it at a scene with detail (a room, trees in daylight), not blank sky |
+| `sky-scan [--pitch 135] [--step 36] [--span 360]` | Start up → pitch to 135 → wide photo every 36° around the circle → find the largest open patch of sky → turn there, correct the aim from a fresh photo, tilt to the patch's centre → calibrate. Photos, an annotated `sweep.jpg` and `scan.json` go to `~/Pictures/DWARF/sky-scan/<time>/`. `--no-move` only scans; `--no-calibrate` stops after aiming; calibration is skipped while the Sun is above -12° unless `--force-calibrate`. At night add `--wide-exposure 1` (or longer) so the wide camera sees the sky |
 | `move --angle 90 --speed 0.5 --seconds 1` | Joystick nudge: re-sends the stick every 0.1 s on one connection, then stops. Max 10 s. Angle 90 = up, 270 = down, 0/180 = sideways. Full speed for 3 s is roughly 45°. The stop unhomes the mount, so `home` + `calibrate` before the next `goto` |
 | `light rgb\|indicator on\|off` | LEDs |
 | `sessions [--limit 10]` | Astro sessions on the SD card, newest first: target, frames stacked, total exposure, filter, file paths |
@@ -101,6 +105,26 @@ asks and has a solar filter on (`goto sun` refuses without `--solar-filter`;
 | `reboot --yes` / `poweroff --yes` | |
 | `functions [--grep word]` | List every library function with signature, for `call` |
 | `call FUNC [args…] [--kw name=value]` | Run any library function; args parsed as JSON |
+
+## Finding open sky first
+
+When the zenith (where `home` points) is blocked by trees or the house,
+calibrate where the sky is open instead:
+
+```bash
+dwarf measure-turn                    # once, ever (indoors is fine); re-run if turns look off
+dwarf sky-scan --wide-exposure 1      # at night: sweep, pick, aim, calibrate there
+dwarf observe M31 --calibrate no      # then GOTO + stack without re-homing
+```
+
+Look at `sweep_image` in the result (read the JPG): red is what the analysis
+thinks is not sky, the green box is the patch it chose. Sky detection is a
+heuristic (smooth, brighter than the foreground or starry, connected to the top
+of the frame): indoors it takes ceilings for sky, and at night it hasn't been
+checked against real skies yet, so glance at the strip before trusting the
+choice; `--no-move` scans without moving, and `point --pitch/--turn` aims by
+hand. Don't follow `sky-scan` with `observe --calibrate yes` or `home`: those
+go back to the home pose and throw the aiming away.
 
 ## An observing night
 
@@ -199,3 +223,12 @@ Messier catalogue bundled in `scripts/messier.json`.
   test shot, aim at something distant (out a window, outdoors).
 - After a joystick `move`, `position` reports -14520 until `home` or `park`.
 - `connect` takes about 5 s; the 13004 host lock was acknowledged via 15223.
+- Timed turns: speed 10 runs at ~9.6°/s plus ~0.26 s of ramp/coast. Over a
+  full sweep and back they drift ~1% of travel (6° after ~650°), which is why
+  `sky-scan` corrects its final aim from a photo (7.6° error → 0.4° in one step).
+  Turning the rotation motor doesn't unhome pitch.
+- The wide image is mirrored left-right relative to the turn direction and
+  upright vertically; its field is ~43.4° × 24.4°.
+- The library and our raw socket share a client id, so the firmware drops one
+  when the other connects; `run_link` clears the library's cached connection
+  afterwards so its next call reconnects.
