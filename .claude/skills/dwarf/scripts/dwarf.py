@@ -233,6 +233,30 @@ def cmd_stream(a) -> dict:
     except OSError:
         return {"ok": False, "url": url, "error": f"{ip}:{port} does not answer: is the telescope on "
                 "and on this network? (try `dwarf ping`, then `dwarf connect`)"}
+    started = False
+    if url.startswith("rtsp"):
+        # The RTSP server accepts connections even when the camera isn't encoding
+        # (stream type "off"); the player then shows nothing. Entering photo mode
+        # (mode, enter camera, tech, preview quality) starts both encoders.
+        state = _get_state() or {}
+        video = _stream_types(state)
+        if video.get(a.type) != "rtsp":
+            mode = state.get("shooting_mode")
+            if mode not in (None, 0, 1) and not a.start:
+                return {"ok": False, "url": url, "video": video,
+                        "error": f"the {a.type} camera isn't streaming and the telescope is in "
+                                 f"{SHOOTING_MODES.get(mode, mode)} mode. Pass --start to switch to photo "
+                                 "mode (don't during a stack; use --stacking for its preview)."}
+            call("perform_enter_photo_mode")
+            started = True
+            for _ in range(10):
+                time.sleep(1)
+                video = _stream_types(_get_state() or {})
+                if video.get(a.type) == "rtsp":
+                    break
+            else:
+                return {"ok": False, "url": url, "video": video,
+                        "error": f"started photo mode but the {a.type} camera still isn't streaming"}
     title = f"DWARF {a.type}"
     players = []
     if shutil.which("ffplay"):
@@ -259,7 +283,9 @@ def cmd_stream(a) -> dict:
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True)
     return {"ok": True, "url": url, "player": Path(cmd[0]).name, "pid": proc.pid,
-            "note": "Close the window (or press q) to stop."}
+            "cameras_started": started,
+            "note": "Close the window (or press q) to stop. The first second can be garbled "
+                    "until the next keyframe."}
 
 
 def cmd_info(a) -> dict:
@@ -690,8 +716,8 @@ def _stack_done(link, start):
     return False
 
 
-def cmd_status(a) -> dict:
-    """Full device state (16405), decoded: battery, mode, and what each camera / motor is doing."""
+def _get_state() -> dict | None:
+    """Device state (16405) as a dict, or None if the telescope didn't reply."""
     async def op(link):
         tc = _pb("task_center_pb2")
         from dwarflink import to_dict
@@ -699,10 +725,27 @@ def cmd_status(a) -> dict:
         await link.send(16405, MOD_DEVICE_CONFIG, tc.ReqGetDeviceStateInfo())
         got = await link.wait(lambda: len(link.replies.get(16405, [])) > before, 10)
         if not got:
-            return {"ok": False, "error": "no device state reply"}
+            return None
         res = tc.ResGetDeviceStateInfo()
         res.ParseFromString(link.replies[16405][before]["data"])
-        state = to_dict(res)
+        return to_dict(res)
+    return run_link(op)
+
+
+STREAM_TYPES = {0: "off", 1: "rtsp", 2: "jpeg"}
+
+
+def _stream_types(state: dict) -> dict:
+    return {cam: STREAM_TYPES.get(state.get(f"{cam}_camera_state_info", {}).get("stream_type", {})
+                                  .get("stream_type", 0), "?") for cam in ("tele", "wide")}
+
+
+def cmd_status(a) -> dict:
+    """Full device state (16405), decoded: battery, mode, and what each camera / motor is doing."""
+    def op_():
+        state = _get_state()
+        if state is None:
+            return {"ok": False, "error": "no device state reply"}
         if a.full:
             return {"ok": True, "state": state}
         d = state.get("device_state_info", {})
@@ -721,12 +764,13 @@ def cmd_status(a) -> dict:
             "wide_focus_pos": state.get("wide_focus_motor_state_info", {}).get("focus_position", {}).get("pos"),
             "we_hold_control": state.get("connection_state_info", {}).get("host_slave_mode", {}).get("lock"),
             "tele_fov_deg": [round(tele.get("h_fov", 0), 2), round(tele.get("v_fov", 0), 2)],
+            "video": _stream_types(state),
         }
         motion = _compact(state.get("motion_motor_state_info") or {})
         if motion:
             summary["motors"] = motion
         return {"ok": True, "summary": summary}
-    return run_link(op)
+    return op_()
 
 
 # Shooting modes, per dwarf_utils' SHOOTING_MODE_* constants (field-checked on a Mini).
@@ -1737,6 +1781,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Dwarf 3/Mini during stacking: the tele HTTP preview (RTSP stops then)")
     s.add_argument("--url-only", action="store_true", help="print the URL, don't open a player")
     s.add_argument("--wait", action="store_true", help="block until the player window closes")
+    s.add_argument("--start", action="store_true",
+                   help="switch to photo mode to start video even from another mode")
     s.set_defaults(fn=cmd_stream)
 
     s = sub.add_parser("album", help="list media on the telescope (HTTP)")

@@ -81,7 +81,7 @@ asks and has a solar filter on (`goto sun` refuses without `--solar-filter`;
 | `gain VALUE [--camera wide] [--astro]` | Displayed gain value, e.g. `60` |
 | `filter vis\|astro\|duo [--astro]` | IR filter. In astro mode only `astro`/`duo` apply |
 | `photo [--wide]` | Take one photo |
-| `stream [--type tele\|wide] [--stacking] [--url-only] [--wait]` | Live view in an ffplay window (falls back to mpv/VLC). Dwarf 3/Mini use RTSP (`rtsp://IP/ch0/stream0` tele, `ch1` wide); while stacking only the tele HTTP preview runs (`--stacking`). Dwarf II uses MJPEG on 8092 |
+| `stream [--type tele\|wide] [--start] [--stacking] [--url-only] [--wait]` | Live view in an ffplay window (falls back to mpv/VLC). Dwarf 3/Mini use RTSP (`rtsp://IP/ch0/stream0` tele, `ch1` wide). The RTSP port accepts connections even when a camera is off and then sends nothing, so `stream` reads the stream type (also in `status` → `video`) and enters photo mode to start the encoders; from another mode it needs `--start`. While stacking only the tele HTTP preview runs (`--stacking`). The tele (2° field) shows flat grey when aimed at a nearby wall: aim at something distant |
 | `home` | Reset pitch against its end stop (and rotation on D2/D3), then go to the home pose calibration starts from. The Mini's rotation has no home sensor and stays put |
 | `park` | Reset pitch, then fold the barrel: lens straight down. Rotation stays put |
 | `autofocus [--astro \| --infinity] [--timeout 180]` | No flag: photo AF. `--astro`: slow AF on stars; `--infinity`: fast AF (needs one slow AF since power-on, else -15101). Astro modes wait for the result |
