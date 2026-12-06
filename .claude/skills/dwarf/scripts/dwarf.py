@@ -208,6 +208,60 @@ def cmd_ping(a) -> dict:
     return {"ok": ports[9900], "ip": ip, "open_ports": ports}
 
 
+def stream_url(model: str, ip: str, kind: str, stacking: bool = False) -> str:
+    """Live view URL. Dwarf 3 / Mini: RTSP (ch0 tele, ch1 wide); while stacking only
+    the tele HTTP preview runs. Dwarf II: MJPEG on 8092."""
+    if model in ("dwarf3", "mini"):
+        if stacking:
+            if kind == "wide":
+                raise SystemExit("While stacking the Dwarf 3/Mini only streams the tele preview.")
+            return f"http://{ip}:8092/mainstream"
+        return f"rtsp://{ip}/{'ch1' if kind == 'wide' else 'ch0'}/stream0"
+    return f"http://{ip}:8092/{'secondstream' if kind == 'wide' else 'mainstream'}"
+
+
+def cmd_stream(a) -> dict:
+    import shutil
+    import subprocess
+    ip, model = SETTINGS_NOW["ip"], SETTINGS_NOW.get("model", "dwarf2")
+    url = stream_url(model, ip, a.type, a.stacking)
+    if a.url_only:
+        return {"ok": True, "url": url}
+    port = 554 if url.startswith("rtsp") else 8092
+    try:
+        socket.create_connection((ip, port), timeout=3).close()
+    except OSError:
+        return {"ok": False, "url": url, "error": f"{ip}:{port} does not answer: is the telescope on "
+                "and on this network? (try `dwarf ping`, then `dwarf connect`)"}
+    title = f"DWARF {a.type}"
+    players = []
+    if shutil.which("ffplay"):
+        cmd = ["ffplay", "-hide_banner", "-loglevel", "error", "-window_title", title,
+               "-fflags", "nobuffer", "-flags", "low_delay", "-framedrop"]
+        if url.startswith("rtsp"):
+            cmd += ["-rtsp_transport", "tcp"]
+        players.append(cmd + [url])
+    if shutil.which("mpv"):
+        players.append(["mpv", "--profile=low-latency", f"--title={title}", url])
+    vlc = shutil.which("vlc") or ("/Applications/VLC.app/Contents/MacOS/VLC"
+                                  if Path("/Applications/VLC.app").exists() else None)
+    if vlc:
+        players.append([vlc, url])
+    if not url.startswith("rtsp"):
+        players.append(["open" if sys.platform == "darwin" else "xdg-open", url])
+    if not players:
+        return {"ok": False, "url": url, "error": "No player for RTSP found: install ffmpeg "
+                "(brew install ffmpeg) or VLC, or open the URL yourself."}
+    cmd = players[0]
+    if a.wait:
+        code = subprocess.call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"ok": code == 0, "url": url, "player": Path(cmd[0]).name, "exit_code": code}
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    return {"ok": True, "url": url, "player": Path(cmd[0]).name, "pid": proc.pid,
+            "note": "Close the window (or press q) to stop."}
+
+
 def cmd_info(a) -> dict:
     data = http_post("/deviceInfo")
     return {"ok": True, "device": redact(data.get("data", data))}
@@ -1675,6 +1729,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("which", choices=["rgb", "indicator"])
     s.add_argument("state", choices=["on", "off"])
     s.set_defaults(fn=cmd_light)
+
+    s = sub.add_parser("stream", help="live view from the tele or wide camera in a video window")
+    s.add_argument("--type", choices=["tele", "wide"], default="tele")
+    s.add_argument("--stacking", action="store_true",
+                   help="Dwarf 3/Mini during stacking: the tele HTTP preview (RTSP stops then)")
+    s.add_argument("--url-only", action="store_true", help="print the URL, don't open a player")
+    s.add_argument("--wait", action="store_true", help="block until the player window closes")
+    s.set_defaults(fn=cmd_stream)
 
     s = sub.add_parser("album", help="list media on the telescope (HTTP)")
     s.add_argument("--media-type", type=int, default=1,
