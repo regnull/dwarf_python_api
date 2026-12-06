@@ -894,7 +894,8 @@ def cmd_observe(a) -> dict:
 # rate and which way the wide image moves, and saves them in settings.
 
 TURN_SPEED = 10.0          # ReqMotorRun speed (the firmware's gears: 0.1, 1, 5, 10, 30)
-PITCH_LIMITS = (95.0, 178.0)
+PITCH_LIMITS = (95.0, 178.0)        # sky-scan: sky only, clear of the horizon
+POINT_LIMITS = (2.0, 182.0)         # point: the encoder's travel (0 folded shut, 183 home pose)
 
 
 def _motor_code(reply: dict | None) -> int | None:
@@ -937,8 +938,8 @@ async def _motor_pos(link, mid: int) -> tuple[int | None, float | None]:
 
 def pitch_to(target: float, timeout: float = 90) -> dict:
     """Absolute pitch move; resets pitch first if the motor is unhomed."""
-    if not PITCH_LIMITS[0] <= target <= PITCH_LIMITS[1]:
-        raise CliError(f"pitch {target} outside {PITCH_LIMITS} (0 = down, 90 = horizon, 180 = up)")
+    if not POINT_LIMITS[0] <= target <= POINT_LIMITS[1]:
+        raise CliError(f"pitch {target} outside {POINT_LIMITS} (0 = down, 90 = horizon, 180 = up)")
     need_control_port()
     lib()
     from dwarf_python_api.proto import motor_control_pb2
