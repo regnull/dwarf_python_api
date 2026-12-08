@@ -13,7 +13,8 @@ this script instead.
 
 ## Running it
 
-From the root of this repo, use a venv with the library installed in editable mode:
+If `command -v dwarf` finds it, just run `dwarf …` from any folder. Otherwise,
+from the root of this repo (a venv with the library installed in editable mode):
 
 ```bash
 dwarf() { .venv/bin/python .claude/skills/dwarf/scripts/dwarf.py "$@"; }
@@ -21,7 +22,16 @@ dwarf ping 2>/dev/null
 ```
 
 (Use a function, not `DWARF="..."; $DWARF`: zsh doesn't split variables into
-words, so the variable form fails on macOS.)
+words, so the variable form fails on macOS.) To install `dwarf` for every shell,
+put a wrapper on the PATH, e.g. `~/.local/bin/dwarf`:
+`#!/bin/sh` + `exec /abs/path/.venv/bin/python /abs/path/.claude/skills/dwarf/scripts/dwarf.py "$@"`.
+
+To use the skill everywhere in Claude Code, link it:
+`ln -s "$PWD/.claude/skills/dwarf" ~/.claude/skills/dwarf`. For Claude Desktop
+chat (which runs commands through the Desktop Commander extension), build an
+uploadable zip with `.venv/bin/python .claude/skills/dwarf/scripts/build_desktop_skill.py`
+and add it under Settings → Capabilities → Skills; rebuild and re-upload after
+changing this file.
 
 If `.venv` is missing, create it:
 `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -e . numpy pillow`

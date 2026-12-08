@@ -223,6 +223,8 @@ def stream_url(model: str, ip: str, kind: str, stacking: bool = False) -> str:
 def cmd_stream(a) -> dict:
     import shutil
     import subprocess
+    # Launched from an app (Claude Desktop, cron) the PATH may lack Homebrew's bin.
+    os.environ["PATH"] = os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"])
     ip, model = SETTINGS_NOW["ip"], SETTINGS_NOW.get("model", "dwarf2")
     url = stream_url(model, ip, a.type, a.stacking)
     if a.url_only:
